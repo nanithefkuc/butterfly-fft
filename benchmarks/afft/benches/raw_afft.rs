@@ -20,13 +20,18 @@ use additive_fft_reed_solomon::kernel::Kernel;
 use additive_fft_reed_solomon::kernel::gfni_kernel::GfniKernel;
 use additive_fft_reed_solomon::kernel::lut_kernel::LutKernel;
 use additive_fft_reed_solomon::poly_11d_lut::CantorBasisLut11d;
+use butterfly_fft::backend as butterfly_fft_backend;
 use butterfly_fft::basis::cantor_basis;
 use butterfly_fft::internals;
-use butterfly_fft::kernel::backend as butterfly_fft_backend;
 use butterfly_fft::transform::TransformPlan;
 use butterfly_fft_bench::{LeopardBuffer, NanorsBuffer, leopard_backend, nanors_backend};
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use fgf::{Gf8B, Gf16};
+use fgf::FiniteField;
+use fgf::binary::{AES, Polynomial, Rijndael16};
+use fgf::extension::Extension;
+
+type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
+type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 
 const GF16_POINT_COUNTS: &[usize] = &[32, 128, 512, 2_048, 8_192, 32_768];
 const GF8_POINT_COUNTS: &[usize] = &[32, 64, 128, 256];
@@ -112,14 +117,10 @@ fn raw_gf16(c: &mut Criterion) {
         let input = input_bytes(case.bytes);
 
         let mut butterfly_fft_forward = input.clone();
-        butterfly_fft
-            .forward_bytes(&mut butterfly_fft_forward, case.row_len)
-            .expect("valid butterfly-fft row geometry");
+        butterfly_fft.forward_bytes(&mut butterfly_fft_forward, case.row_len);
 
         let mut butterfly_fft_roundtrip = butterfly_fft_forward.clone();
-        butterfly_fft
-            .inverse_bytes(&mut butterfly_fft_roundtrip, case.row_len)
-            .expect("valid butterfly-fft row geometry");
+        butterfly_fft.inverse_bytes(&mut butterfly_fft_roundtrip, case.row_len);
         assert_eq!(
             butterfly_fft_roundtrip,
             input,
@@ -165,9 +166,7 @@ fn raw_gf16(c: &mut Criterion) {
                 b.iter_batched(
                     || input.clone(),
                     |mut rows| {
-                        butterfly_fft
-                            .forward_bytes(black_box(&mut rows), case.row_len)
-                            .expect("valid butterfly-fft row geometry");
+                        butterfly_fft.forward_bytes(black_box(&mut rows), case.row_len);
                         black_box(rows);
                     },
                     BatchSize::LargeInput,
@@ -213,9 +212,7 @@ fn raw_gf16(c: &mut Criterion) {
                 b.iter_batched(
                     || input.clone(),
                     |mut rows| {
-                        butterfly_fft
-                            .inverse_bytes(black_box(&mut rows), case.row_len)
-                            .expect("valid butterfly-fft row geometry");
+                        butterfly_fft.inverse_bytes(black_box(&mut rows), case.row_len);
                         black_box(rows);
                     },
                     BatchSize::LargeInput,
@@ -260,13 +257,11 @@ fn raw_gf16(c: &mut Criterion) {
             &case,
             |b, case| {
                 b.iter(|| {
-                    butterfly_fft
-                        .derivative_into_bytes(
-                            black_box(&mut butterfly_fft_derivative),
-                            case.row_len,
-                            black_box(&input),
-                        )
-                        .expect("valid butterfly-fft row geometry");
+                    butterfly_fft.derivative_into_bytes(
+                        black_box(&mut butterfly_fft_derivative),
+                        case.row_len,
+                        black_box(&input),
+                    );
                     black_box(&butterfly_fft_derivative);
                 });
             },
@@ -296,8 +291,7 @@ fn raw_gf16(c: &mut Criterion) {
                     case.row_len,
                     &butterfly_fft,
                     black_box(&input),
-                )
-                .expect("valid sweep geometry");
+                );
             });
         });
         let mut gather_output = vec![0; case.bytes];
@@ -308,8 +302,7 @@ fn raw_gf16(c: &mut Criterion) {
                     case.row_len,
                     &butterfly_fft,
                     black_box(&input),
-                )
-                .expect("valid gather geometry");
+                );
             });
         });
         let mut overwrite_output = vec![0; case.bytes];
@@ -320,8 +313,7 @@ fn raw_gf16(c: &mut Criterion) {
                     case.row_len,
                     &butterfly_fft,
                     black_box(&input),
-                )
-                .expect("valid overwrite geometry");
+                );
             });
         });
         strategies.finish();
@@ -329,12 +321,8 @@ fn raw_gf16(c: &mut Criterion) {
         let mut augmented = c.benchmark_group("gf16/derivative_plus_identity");
         configure_group(&mut augmented, case.bytes);
         let mut butterfly_fft_augmented = input.clone();
-        butterfly_fft
-            .derivative_plus_identity_bytes(&mut butterfly_fft_augmented, case.row_len)
-            .expect("valid butterfly-fft row geometry");
-        butterfly_fft
-            .derivative_plus_identity_bytes(&mut butterfly_fft_augmented, case.row_len)
-            .expect("valid butterfly-fft row geometry");
+        butterfly_fft.derivative_plus_identity_bytes(&mut butterfly_fft_augmented, case.row_len);
+        butterfly_fft.derivative_plus_identity_bytes(&mut butterfly_fft_augmented, case.row_len);
         assert_eq!(butterfly_fft_augmented, input);
         augmented.bench_with_input(
             BenchmarkId::new(&butterfly_fft_name, &case_id),
@@ -344,12 +332,10 @@ fn raw_gf16(c: &mut Criterion) {
                 // execution alternates between two valid, equally sized states
                 // without setup allocation or asymmetric cache warming.
                 b.iter(|| {
-                    butterfly_fft
-                        .derivative_plus_identity_bytes(
-                            black_box(&mut butterfly_fft_augmented),
-                            case.row_len,
-                        )
-                        .expect("valid butterfly-fft row geometry");
+                    butterfly_fft.derivative_plus_identity_bytes(
+                        black_box(&mut butterfly_fft_augmented),
+                        case.row_len,
+                    );
                     black_box(&butterfly_fft_augmented);
                 });
             },
@@ -385,21 +371,19 @@ fn raw_gf8(c: &mut Criterion) {
     let has_additive_gfni = additive_gfni_supported();
 
     for case in cases(GF8_POINT_COUNTS) {
-        let butterfly_fft =
-            TransformPlan::<Gf8B>::with_basis(case.points, butterfly_fft_basis.elements())
-                .expect("valid butterfly-fft Cantor plan");
+        let log_points = case.points.trailing_zeros() as u8;
+        let butterfly_fft = TransformPlan::<Gf8B>::with_basis(
+            case.points,
+            &butterfly_fft_basis.elements()[..log_points as usize],
+        )
+        .expect("valid butterfly-fft Cantor plan");
         let input = input_bytes(case.bytes);
         let additive_input: Vec<Gf2p8_11d> = input.iter().copied().map(Gf2p8_11d::from).collect();
-        let log_points = case.points.trailing_zeros() as u8;
         let zero = Gf2p8_11d::from(0);
 
         let mut butterfly_fft_roundtrip = input.clone();
-        butterfly_fft
-            .forward_bytes(&mut butterfly_fft_roundtrip, case.row_len)
-            .expect("valid butterfly-fft GF8 geometry");
-        butterfly_fft
-            .inverse_bytes(&mut butterfly_fft_roundtrip, case.row_len)
-            .expect("valid butterfly-fft GF8 geometry");
+        butterfly_fft.forward_bytes(&mut butterfly_fft_roundtrip, case.row_len);
+        butterfly_fft.inverse_bytes(&mut butterfly_fft_roundtrip, case.row_len);
         assert_eq!(
             butterfly_fft_roundtrip,
             input,
@@ -463,9 +447,7 @@ fn raw_gf8(c: &mut Criterion) {
                 b.iter_batched(
                     || input.clone(),
                     |mut rows| {
-                        butterfly_fft
-                            .forward_bytes(black_box(&mut rows), case.row_len)
-                            .expect("valid butterfly-fft GF8 geometry");
+                        butterfly_fft.forward_bytes(black_box(&mut rows), case.row_len);
                         black_box(rows);
                     },
                     BatchSize::LargeInput,
@@ -525,9 +507,7 @@ fn raw_gf8(c: &mut Criterion) {
                 b.iter_batched(
                     || input.clone(),
                     |mut rows| {
-                        butterfly_fft
-                            .inverse_bytes(black_box(&mut rows), case.row_len)
-                            .expect("valid butterfly-fft GF8 geometry");
+                        butterfly_fft.inverse_bytes(black_box(&mut rows), case.row_len);
                         black_box(rows);
                     },
                     BatchSize::LargeInput,
@@ -588,8 +568,7 @@ fn raw_gf8(c: &mut Criterion) {
                     case.row_len,
                     &butterfly_fft,
                     black_box(&input),
-                )
-                .expect("valid GF8 sweep geometry");
+                );
             });
         });
         let mut gather_output = vec![0; case.bytes];
@@ -600,8 +579,7 @@ fn raw_gf8(c: &mut Criterion) {
                     case.row_len,
                     &butterfly_fft,
                     black_box(&input),
-                )
-                .expect("valid GF8 gather geometry");
+                );
             });
         });
         let mut overwrite_output = vec![0; case.bytes];
@@ -612,8 +590,7 @@ fn raw_gf8(c: &mut Criterion) {
                     case.row_len,
                     &butterfly_fft,
                     black_box(&input),
-                )
-                .expect("valid GF8 overwrite geometry");
+                );
             });
         });
         strategies.finish();
