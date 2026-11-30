@@ -427,32 +427,10 @@ impl<F: FieldBuffer> NttPlan<F> {
     /// canonical element, so the invariant holds stage after stage. Geometry
     /// is established by [`NttPlan::validate`].
     fn butterflies_fused(&self, rows: &mut [u8], row_len: usize, twiddles: &[Coeff<F>]) {
-        let lanes = row_len / F::BYTES;
         for stage in 0..self.log_size {
             let half = 1usize << stage;
             let base = self.stage_offsets[stage];
-            let half_bytes = half * row_len;
-            for block in rows.chunks_exact_mut(half_bytes * 2) {
-                let (lows, highs) = block.split_at_mut(half_bytes);
-                let pairs = lows
-                    .chunks_exact_mut(row_len)
-                    .zip(highs.chunks_exact_mut(row_len));
-                for (offset, (low, high)) in pairs.enumerate() {
-                    let twiddle = twiddles[base + offset].value();
-                    for lane in 0..lanes {
-                        let at = lane * F::BYTES;
-                        let u = F::decode(&low[at..at + F::BYTES]);
-                        let v = F::decode(&high[at..at + F::BYTES]);
-                        let w = if twiddle == Elem::<F>::ONE {
-                            v
-                        } else {
-                            v.mul(twiddle)
-                        };
-                        F::encode(&mut low[at..at + F::BYTES], u.add(w));
-                        F::encode(&mut high[at..at + F::BYTES], u.sub(w));
-                    }
-                }
-            }
+            butterfly_stage_fused::<F>(rows, row_len, half, &twiddles[base..base + half]);
         }
     }
 
@@ -492,8 +470,9 @@ impl<F: FieldBuffer> NttPlan<F> {
     /// operations applied to whole runs of pairs instead of one pair at a
     /// time. Runs never cross a block: the low and high regions of one
     /// block are contiguous, those of consecutive blocks are not. Stages
-    /// whose block half is narrower than [`batched_region_min_bytes`] keep
-    /// the per-pair packed body; the rest tile each run's twiddles across
+    /// whose block half is narrower than [`batched_region_min_bytes`] run
+    /// the in-register fused butterfly instead of per-pair op calls; the
+    /// rest tile each run's twiddles across
     /// their lanes in [`NttScratch::batch_twiddles`], form the product
     /// with the high rows in [`NttScratch::batch_temp`] — written fully
     /// before the subtract and add passes read it — and bound both regions
@@ -515,20 +494,7 @@ impl<F: FieldBuffer> NttPlan<F> {
             let base = self.stage_offsets[stage];
             let half_bytes = half * row_len;
             if half_bytes < batched_region_min_bytes::<F>() {
-                let temp = &mut scratch.row[..row_len];
-                for block in rows.chunks_exact_mut(half_bytes * 2) {
-                    let (lows, highs) = block.split_at_mut(half_bytes);
-                    let pairs = lows
-                        .chunks_exact_mut(row_len)
-                        .zip(highs.chunks_exact_mut(row_len));
-                    for (offset, (low, high)) in pairs.enumerate() {
-                        let twiddle = &twiddles[base + offset];
-                        ops::mul_into_with(&mut *temp, twiddle, high);
-                        high.copy_from_slice(low);
-                        ops::sub_assign::<F>(high, temp);
-                        ops::add_assign::<F>(low, temp);
-                    }
-                }
+                butterfly_stage_fused::<F>(rows, row_len, half, &twiddles[base..base + half]);
                 continue;
             }
             let run_rows = batch_rows(row_len, half);
@@ -654,14 +620,52 @@ fn batch_rows(row_len: usize, half: usize) -> usize {
     half.min(1 << cap.ilog2())
 }
 
+/// One butterfly stage with each element pair held in registers.
+///
+/// `rows` holds blocks of `half` low rows followed by `half` high rows,
+/// each row `row_len` bytes; `stage_twiddles` holds one twiddle per row
+/// pair. Every butterfly computes `low' = low + t·high` and
+/// `high' = low − t·high` one element at a time, with no scratch row and
+/// no whole-row copy. Geometry is established by [`NttPlan::validate`].
+fn butterfly_stage_fused<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    half: usize,
+    stage_twiddles: &[Coeff<F>],
+) {
+    let lanes = row_len / F::BYTES;
+    let half_bytes = half * row_len;
+    for block in rows.chunks_exact_mut(half_bytes * 2) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        let pairs = lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len));
+        for (offset, (low, high)) in pairs.enumerate() {
+            let twiddle = stage_twiddles[offset].value();
+            for lane in 0..lanes {
+                let at = lane * F::BYTES;
+                let u = F::decode(&low[at..at + F::BYTES]);
+                let v = F::decode(&high[at..at + F::BYTES]);
+                let w = if twiddle == Elem::<F>::ONE {
+                    v
+                } else {
+                    v.mul(twiddle)
+                };
+                F::encode(&mut low[at..at + F::BYTES], u.add(w));
+                F::encode(&mut high[at..at + F::BYTES], u.sub(w));
+            }
+        }
+    }
+}
+
 /// Conservative minimum block-half bytes at which the batched schedule
-/// runs its region passes instead of its per-pair packed body: the vector
-/// multiply floor with a two-element add/sub floor beside it, unmeasured
-/// until the campaign behind the "NTT fused butterflies" record covers
-/// this schedule.
+/// runs its region passes instead of the in-register fused butterfly: the
+/// vector multiply floor with a two-element add/sub floor beside it,
+/// unmeasured until the campaign behind the "NTT fused butterflies" record
+/// covers this schedule.
 #[inline]
 fn batched_region_min_bytes<F: FieldBuffer>() -> usize {
-    64usize.max(F::BYTES * 2)
+    32usize.max(F::BYTES * 2)
 }
 
 /// Flat per-stage powers of `root`, prepared for the host backend.
