@@ -1,9 +1,11 @@
 //! The Cantor basis and its process-wide cache.
 //!
 //! Cantor's chain (Cantor 1989) is `v_0 = 1` with `v_i² + v_i = v_{i-1}`.
-//! Over `GF(2^m)` with `m` a power of two — which every field this crate
-//! supports is — the chain runs the full `m` steps and its elements form a
-//! GF(2)-basis.
+//! Over `GF(2^m)` with `m` a power of two the chain runs the full `m` steps
+//! and its elements form a GF(2)-basis. Fields whose degree is not a power
+//! of two still support additive transforms through [`BitBasis`] and custom
+//! ordered bases; their Cantor chain has no completion and
+//! [`CantorBasis::build`] reports [`NoCantorBasisError`].
 //!
 //! Its defining property is that **every normalizer is one**:
 //! `W_k(v_k) = 1`, so the subspace-polynomial recursion degenerates from
@@ -21,12 +23,12 @@
 
 use ::alloc::vec::Vec;
 
-use fgf::field::Elem;
+use fgf::Elem;
+use fgf::binary::BinaryField;
 
 use super::gf2;
 use super::{OrderedBasis, independent};
-use crate::error::PlanError;
-use crate::kernel::ButterflyKernels;
+use crate::error::NoCantorBasisError;
 
 /// The Cantor basis of a binary extension field: `v_0 = 1`,
 /// `v_i² + v_i = v_{i-1}`.
@@ -34,46 +36,43 @@ use crate::kernel::ButterflyKernels;
 /// Obtain a shared instance from `cantor_basis` rather than rebuilding;
 /// the chain is a property of the field, not of any one transform.
 #[derive(Clone, Debug)]
-pub struct CantorBasis<F: ButterflyKernels> {
-    elements: Vec<F::Elem>,
+pub struct CantorBasis<F: BinaryField> {
+    elements: Vec<Elem<F>>,
 }
 
-impl<F: ButterflyKernels> CantorBasis<F> {
+impl<F: BinaryField> CantorBasis<F> {
     /// Solve the Cantor chain for this field.
     ///
     /// # Errors
-    /// [`PlanError::NoCantorBasis`] if the chain breaks: either a step's
+    /// [`NoCantorBasisError`] if the chain breaks: either a step's
     /// quadratic has no root (the field's degree is not a power of two), or
     /// the resulting elements are GF(2)-dependent.
-    pub fn build() -> Result<Self, PlanError> {
-        let bits = F::BITS as usize;
+    pub fn build() -> Result<Self, NoCantorBasisError> {
+        let bits = F::DEGREE as usize;
         let mut elements = Vec::with_capacity(bits);
-        elements.push(F::Elem::ONE);
+        elements.push(Elem::<F>::ONE);
         for dimension in 1..bits {
             let previous = elements[dimension - 1];
-            let next = gf2::solve_quadratic::<F>(previous)
-                .ok_or(PlanError::NoCantorBasis { dimension })?;
+            let next =
+                gf2::solve_quadratic::<F>(previous).ok_or(NoCantorBasisError { dimension })?;
             elements.push(next);
         }
         if !independent::<F>(&elements) {
-            return Err(PlanError::NoCantorBasis { dimension: bits });
+            return Err(NoCantorBasisError { dimension: bits });
         }
         Ok(Self { elements })
     }
 
-    /// The basis elements `v_0 … v_{BITS-1}`.
+    /// The basis elements `v_0 … v_{DEGREE-1}`.
     #[must_use]
-    pub fn elements(&self) -> &[F::Elem] {
+    pub fn elements(&self) -> &[Elem<F>] {
         &self.elements
     }
 }
 
-impl<F: ButterflyKernels> OrderedBasis<F> for CantorBasis<F>
-where
-    F::Elem: Send + Sync,
-{
+impl<F: BinaryField> OrderedBasis<F> for CantorBasis<F> {
     #[inline]
-    fn element(&self, index: usize) -> F::Elem {
+    fn element(&self, index: usize) -> Elem<F> {
         self.elements[index]
     }
 
@@ -85,13 +84,15 @@ where
 
 /// The shared Cantor basis for this field, solved on first use.
 ///
+/// Available only with the `std` feature, which supplies the process-wide
+/// cache.
+///
 /// # Errors
 /// As [`CantorBasis::build`].
 #[cfg(feature = "std")]
-pub fn cantor_basis<F>() -> Result<::alloc::sync::Arc<CantorBasis<F>>, PlanError>
+pub fn cantor_basis<F>() -> Result<::alloc::sync::Arc<CantorBasis<F>>, NoCantorBasisError>
 where
-    F: ButterflyKernels,
-    F::Elem: Send + Sync,
+    F: BinaryField,
 {
     use ::alloc::sync::Arc;
     use ::core::any::{Any, TypeId};
@@ -124,13 +125,25 @@ where
 mod tests {
     use super::*;
     use crate::transform::factors;
-    use fgf::{FanPaar8, FanPaar16, Gf8B, Gf8D, Gf16, Gf32, Gf64};
+    use fgf::binary::{
+        AES, FanPaar8, FanPaar16, Polynomial, RS, Rijndael16, Rijndael32, Rijndael64,
+    };
+    use fgf::extension::Extension;
+    use fgf::{FieldElem, FiniteField};
+
+    type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
+    type Gf8D = FiniteField<2, 8, Polynomial<RS>>;
+    type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+    type Gf32 = FiniteField<2, 32, Extension<Rijndael32, 2>>;
+    type Gf64 = FiniteField<2, 64, Extension<Rijndael64, 2>>;
+    type Gf8Fp = FiniteField<2, 8, Extension<FanPaar8, 2>>;
+    type Gf16Fp = FiniteField<2, 16, Extension<FanPaar16, 2>>;
 
     /// Contract: `v_0 = 1` and `v_i² + v_i = v_{i-1}` for every step.
-    fn chain_holds<F: ButterflyKernels>() {
+    fn chain_holds<F: BinaryField>() {
         let basis = CantorBasis::<F>::build().expect("power-of-two degree");
         let elements = basis.elements();
-        assert_eq!(elements.len(), F::BITS as usize);
+        assert_eq!(elements.len(), F::DEGREE as usize);
         assert!(elements[0].is_one(), "{}: v_0 must be one", F::NAME);
         for index in 1..elements.len() {
             let value = elements[index];
@@ -150,13 +163,13 @@ mod tests {
         chain_holds::<Gf16>();
         chain_holds::<Gf32>();
         chain_holds::<Gf64>();
-        chain_holds::<FanPaar8>();
-        chain_holds::<FanPaar16>();
+        chain_holds::<Gf8Fp>();
+        chain_holds::<Gf16Fp>();
     }
 
     #[test]
     fn cantor_elements_are_a_basis() {
-        fn check<F: ButterflyKernels>() {
+        fn check<F: BinaryField>() {
             let basis = CantorBasis::<F>::build().unwrap();
             assert!(independent::<F>(basis.elements()), "{}", F::NAME);
         }
@@ -172,7 +185,7 @@ mod tests {
     /// exactly when `j` is a submask of `k` (Lucas).
     #[test]
     fn subspace_polynomials_follow_pascal_mod_two() {
-        fn check<F: ButterflyKernels>() {
+        fn check<F: BinaryField>() {
             let basis = CantorBasis::<F>::build().unwrap();
             let polynomials = factors::subspace_polynomials(basis.elements())
                 .expect("cantor basis is independent");
@@ -185,9 +198,9 @@ mod tests {
                 assert_eq!(polynomial.coefficients.len(), k + 1);
                 for (j, &coefficient) in polynomial.coefficients.iter().enumerate() {
                     let expected = if j & !k == 0 {
-                        F::Elem::ONE
+                        Elem::<F>::ONE
                     } else {
-                        F::Elem::ZERO
+                        Elem::<F>::ZERO
                     };
                     assert_eq!(coefficient, expected, "{} W_{k} coefficient {j}", F::NAME);
                 }

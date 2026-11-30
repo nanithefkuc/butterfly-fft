@@ -1,15 +1,16 @@
-//! Tuning-only execution controls for benchmark crossovers.
+//! Internal execution-schedule controls for benchmark measurements.
 //!
 //! Each function bypasses production crossover selection to drive one exact
 //! schedule directly. Execution arguments are destination, row geometry,
 //! plan, then sources or scratch. Reachable only through the `internals`
 //! facade; nothing here is a compatibility promise.
 
-use crate::error::{NttError, TransformError};
-use crate::kernel::ButterflyKernels;
+use fgf::FieldBuffer;
+use fgf::binary::BinaryField;
+
 use crate::ntt::{NttPlan, NttScratch};
 use crate::transform::TransformPlan;
-use fgf::kernel::FieldKernels;
+use crate::transform::factors::FactorTable;
 
 /// The plan's twiddle and derivative tables.
 ///
@@ -17,133 +18,121 @@ use fgf::kernel::FieldKernels;
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
 #[must_use]
-pub fn plan_table<F: ButterflyKernels>(
-    plan: &TransformPlan<F>,
-) -> &crate::transform::factors::FactorTable<F> {
+pub fn plan_table<F: BinaryField + FieldBuffer>(plan: &TransformPlan<F>) -> &FactorTable<F> {
     plan.table()
 }
 
-/// Tuning-only exact derivative using the source-oriented lowbit sweep.
+/// Exact derivative using the source-oriented lowbit sweep.
 ///
 /// This bypasses production crossover selection for benchmark controls. It
 /// has the same output and geometry contract as
 /// [`TransformPlan::derivative_into_bytes`] and allocates nothing.
 ///
-/// # Errors
-/// As [`TransformPlan::derivative_into_bytes`].
-///
 /// # Panics
 /// As [`TransformPlan::derivative_into_bytes`].
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
-pub fn derivative_into_bytes_sweep<F: ButterflyKernels>(
+pub fn derivative_into_bytes_sweep<F: BinaryField + FieldBuffer>(
     derivative: &mut [u8],
     row_len: usize,
     plan: &TransformPlan<F>,
     coefficients: &[u8],
-) -> Result<(), TransformError> {
-    plan.derivative_into_bytes_sweep(derivative, row_len, coefficients)
+) {
+    plan.derivative_into_bytes_sweep(derivative, row_len, coefficients);
 }
 
-/// Tuning-only exact derivative using one multi-source gather per output row.
+/// Exact derivative using one multi-source gather per output row.
 ///
 /// This exposes an alternative execution schedule for benchmark crossover
 /// measurements. It has the same output and geometry contract as
 /// [`TransformPlan::derivative_into_bytes`] and allocates nothing.
 ///
-/// # Errors
-/// As [`TransformPlan::derivative_into_bytes`].
-///
 /// # Panics
 /// As [`TransformPlan::derivative_into_bytes`].
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
-pub fn derivative_into_bytes_gather<F: ButterflyKernels>(
+pub fn derivative_into_bytes_gather<F: BinaryField + FieldBuffer>(
     derivative: &mut [u8],
     row_len: usize,
     plan: &TransformPlan<F>,
     coefficients: &[u8],
-) -> Result<(), TransformError> {
-    plan.derivative_into_bytes_gather(derivative, row_len, coefficients)
+) {
+    plan.derivative_into_bytes_gather(derivative, row_len, coefficients);
 }
 
-/// Tuning-only exact derivative initialized from first contributions.
+/// Exact derivative initialized from first contributions.
 ///
 /// This exposes an alternative execution schedule for benchmark crossover
 /// measurements. It has the same output and geometry contract as
 /// [`TransformPlan::derivative_into_bytes`] and allocates nothing.
 ///
-/// # Errors
-/// As [`TransformPlan::derivative_into_bytes`].
-///
 /// # Panics
 /// As [`TransformPlan::derivative_into_bytes`].
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
-pub fn derivative_into_bytes_overwrite<F: ButterflyKernels>(
+pub fn derivative_into_bytes_overwrite<F: BinaryField + FieldBuffer>(
     derivative: &mut [u8],
     row_len: usize,
     plan: &TransformPlan<F>,
     coefficients: &[u8],
-) -> Result<(), TransformError> {
-    plan.derivative_into_bytes_overwrite(derivative, row_len, coefficients)
+) {
+    plan.derivative_into_bytes_overwrite(derivative, row_len, coefficients);
 }
 
-/// Tuning-only forward NTT forced through the fused register butterflies.
+/// Forward NTT forced through the fused register butterflies.
 ///
 /// This bypasses production schedule selection for benchmark controls. It
 /// has the same output and geometry contract as
 /// [`NttPlan::forward_bytes_scratch`] and allocates nothing.
 ///
-/// # Errors
+/// # Panics
 /// As [`NttPlan::forward_bytes_scratch`].
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
-pub fn ntt_forward_fused<F: FieldKernels>(
+pub fn ntt_forward_fused<F: FieldBuffer>(
     rows: &mut [u8],
     row_len: usize,
     plan: &NttPlan<F>,
     scratch: &mut NttScratch,
-) -> Result<(), NttError> {
-    plan.forward_fused(rows, row_len, scratch)
+) {
+    plan.forward_fused(rows, row_len, scratch);
 }
 
-/// Tuning-only forward NTT forced through the packed op-call butterflies.
+/// Forward NTT forced through the packed op-call butterflies.
 ///
 /// This exposes the alternative execution schedule for benchmark crossover
 /// measurements. It has the same output and geometry contract as
 /// [`NttPlan::forward_bytes_scratch`] and allocates nothing.
 ///
-/// # Errors
+/// # Panics
 /// As [`NttPlan::forward_bytes_scratch`].
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
-pub fn ntt_forward_packed<F: FieldKernels>(
+pub fn ntt_forward_packed<F: FieldBuffer>(
     rows: &mut [u8],
     row_len: usize,
     plan: &NttPlan<F>,
     scratch: &mut NttScratch,
-) -> Result<(), NttError> {
-    plan.forward_packed(rows, row_len, scratch)
+) {
+    plan.forward_packed(rows, row_len, scratch);
 }
 
-/// Tuning-only forward NTT forced through the batched region-pass
-/// butterflies.
+/// Forward NTT forced through the batched region-pass butterflies.
 ///
 /// This exposes the alternative execution schedule for benchmark crossover
 /// measurements. It has the same output and geometry contract as
-/// [`NttPlan::forward_bytes_scratch`] and allocates nothing, except that
-/// the scratch must carry batch regions the plan's widest stage fills.
+/// [`NttPlan::forward_bytes_scratch`], except that the scratch must carry
+/// batch regions the plan's widest stage fills.
 ///
-/// # Errors
+/// # Panics
 /// As [`NttPlan::forward_bytes_scratch`].
 // Reachable only through the `internals` facade.
 #[allow(dead_code)]
-pub fn ntt_forward_batched<F: FieldKernels>(
+pub fn ntt_forward_batched<F: FieldBuffer>(
     rows: &mut [u8],
     row_len: usize,
     plan: &NttPlan<F>,
     scratch: &mut NttScratch,
-) -> Result<(), NttError> {
-    plan.forward_batched(rows, row_len, scratch)
+) {
+    plan.forward_batched(rows, row_len, scratch);
 }

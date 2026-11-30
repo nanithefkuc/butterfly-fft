@@ -6,3 +6,6 @@
 /.lucid/
 /perf.data
 /perf.data.old
+/coverage-*/
+__pycache__/
+*.pyc

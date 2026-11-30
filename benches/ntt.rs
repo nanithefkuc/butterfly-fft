@@ -18,9 +18,9 @@ use std::hint::black_box;
 
 use butterfly_fft::ntt::{NttPlan, NttScratch};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use fgf::field::{Elem, Field};
-use fgf::kernel::FieldKernels;
-use fgf::{Goldilocks, QuadMersenne31};
+use fgf::extension::QuadMersenne31;
+use fgf::prime::Goldilocks;
+use fgf::{Elem, FieldBuffer, FieldElem, HasGenerator};
 
 /// Full-product sizes spanning the cache hierarchy.
 const SIZES: [usize; 6] = [64, 256, 1024, 4096, 16384, 65536];
@@ -28,55 +28,53 @@ const SIZES: [usize; 6] = [64, 256, 1024, 4096, 16384, 65536];
 const LANES: [usize; 3] = [1, 4, 16];
 
 /// Fixed-seed LCG, reduced into the field by the canonicalizing read.
-fn fill<F: Field>(bytes: &mut [u8], seed: u64) {
+fn fill<F: FieldBuffer>(bytes: &mut [u8], seed: u64) {
     let mut state = seed;
     for slot in bytes.chunks_exact_mut(F::BYTES) {
         state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         let value = F::decode(&state.to_le_bytes()[..F::BYTES]);
-        F::encode(slot, value.add(F::Elem::ZERO));
+        F::encode(slot, value.add(Elem::<F>::ZERO));
     }
 }
 
-fn construction<F: FieldKernels>(criterion: &mut Criterion) {
+fn construction<F: FieldBuffer + HasGenerator>(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group(format!("ntt/{}/construct", F::NAME));
     for size in SIZES {
         group.bench_function(format!("plan/{size}"), |bencher| {
-            bencher.iter(|| NttPlan::<F>::new(black_box(size)).expect("plan"));
+            bencher.iter(|| NttPlan::<F>::new(black_box(size)));
         });
     }
-    let plan = NttPlan::<F>::new(SIZES[0]).expect("plan");
+    let plan = NttPlan::<F>::new(SIZES[0]);
     for lanes in LANES {
         let row_len = lanes * F::BYTES;
         group.bench_function(format!("scratch/{lanes}"), |bencher| {
-            bencher.iter(|| plan.scratch(black_box(row_len)).expect("scratch"));
+            bencher.iter(|| plan.scratch(black_box(row_len)));
         });
     }
     group.finish();
 }
 
-fn execution<F: FieldKernels>(criterion: &mut Criterion) {
+fn execution<F: FieldBuffer + HasGenerator>(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group(format!("ntt/{}/execute", F::NAME));
     for size in SIZES {
-        let plan = NttPlan::<F>::new(size).expect("plan");
+        let plan = NttPlan::<F>::new(size);
         for lanes in LANES {
             let row_len = lanes * F::BYTES;
             let mut rows = vec![0u8; size * row_len];
             fill::<F>(&mut rows, 0x1234_5678_9abc_def1);
-            let mut scratch: NttScratch = plan.scratch(row_len).expect("scratch");
+            let mut scratch: NttScratch = plan.scratch(row_len);
 
             group.throughput(Throughput::Elements((size * lanes) as u64));
             group.bench_function(format!("forward/{size}/{lanes}"), |bencher| {
                 bencher.iter(|| {
-                    plan.forward_bytes_scratch(black_box(&mut rows), row_len, &mut scratch)
-                        .expect("forward");
+                    plan.forward_bytes_scratch(black_box(&mut rows), row_len, &mut scratch);
                 });
             });
             group.bench_function(format!("inverse/{size}/{lanes}"), |bencher| {
                 bencher.iter(|| {
-                    plan.inverse_bytes_scratch(black_box(&mut rows), row_len, &mut scratch)
-                        .expect("inverse");
+                    plan.inverse_bytes_scratch(black_box(&mut rows), row_len, &mut scratch);
                 });
             });
         }

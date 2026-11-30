@@ -1,5 +1,11 @@
 name: CI
 
+# The recipes in `justfile` and `crate.just` are the only supported way to run
+# a check, so every job below drives one. `just validate` is lint, deps, doc,
+# _coverage-gaps, unsafe-check and cover; those six are split across
+# jobs here for wall-clock, and the cross-build matrix and the dependency
+# boundary are checks no recipe covers.
+
 on:
   push:
     branches: [main]
@@ -10,114 +16,220 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  test:
-    name: test ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-14, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-features
-      - run: cargo test --no-default-features
-
-  # The dispatch layer picks one backend per process, so a single test run only
-  # ever exercises the host's best. Re-run the suite pinned to each weaker
-  # backend the host can still execute.
-  backends:
-    name: backend sweep
+  api:
+    name: api inventory
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-features
-        env:
-          SIMD_BACKEND: v3_gfni_crypto
-      - run: cargo test --all-features
-        env:
-          SIMD_BACKEND: v3
-      - run: cargo test --all-features
-        env:
-          SIMD_BACKEND: v2
-      - run: cargo test --all-features
-        env:
-          SIMD_BACKEND: scalar
-
-  # Line coverage of the crate's own source must stay at or above 95%.
-  # The dispatch layer picks one backend per process, so the runs are
-  # merged — one per forced SIMD_BACKEND tier, plus the
-  # no-default-features (portable no_std) suite, whose compiled line set
-  # differs — before the report gates.
-  coverage:
-    name: coverage >=95% (llvm-cov)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
+      - run: rustup toolchain install nightly-2026-09-30 --profile minimal
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov@0.9.0
-      - run: cargo llvm-cov --no-report --all-features
-        env:
-          SIMD_BACKEND: scalar
-      - run: cargo llvm-cov --no-report --all-features
-        env:
-          SIMD_BACKEND: v2
-      - run: cargo llvm-cov --no-report --all-features
-        env:
-          SIMD_BACKEND: v3
-      - run: cargo llvm-cov --no-report --all-features
-        env:
-          SIMD_BACKEND: v3_gfni_crypto
-      - run: cargo llvm-cov --no-report --no-default-features
-      - run: cargo llvm-cov report --summary-only
-      - run: cargo llvm-cov report --fail-under-lines 95 --lcov --output-path coverage.lcov
-      - uses: actions/upload-artifact@v4
-        if: always()
+          tool: cargo-public-api@0.52.0
+      - uses: taiki-e/install-action@v2
         with:
-          name: coverage-lcov
-          path: coverage.lcov
-
-  cross:
-    name: build ${{ matrix.target }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-unknown-linux-gnu, wasm32-unknown-unknown]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - run: cargo build --target ${{ matrix.target }}
-
-  msrv:
-    name: msrv 1.93
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.93.0
-      - run: cargo build --all-features
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just api
 
   lint:
-    name: fmt + clippy + docs
+    name: lint + deps + doc
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-features --all-targets
-      - run: cargo doc --all-features --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # Enforce absolute `::core` / `::std` paths in crate code, so a future
-      # module can never shadow a sysroot name.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just lint
+      - run: just deps
+      - run: just doc
+      # Enforce absolute `::core` / `::alloc` / `::std` paths in crate code,
+      # so a future module can never shadow a sysroot name.
       - name: sysroot paths must be absolute
-        run: '! grep -rnE "^\s*use (core|std)::" src/'
+        run: '! grep -rnE "^\s*(pub(\([^)]*\))?\s+)?use\s+(core|alloc|std)::" src/'
+
+  features:
+    name: feature closure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just features
+
+  tiers:
+    name: test sweep over TIERS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      # The host run plus one full suite per tier in `crate.just`'s `TIERS`.
+      # `SIMD_BACKEND` is downgrade-only, so a green run is routing evidence
+      # and not proof that the requested tier executed; the backend
+      # fingerprint test reports what resolved.
+      - run: just test-tiers
+
+  unsafe:
+    name: unsafe surface (miri)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      # `MIRI` in `crate.just` is empty for a crate that forbids unsafe, and
+      # the recipe reports that and skips. The nightly toolchain is installed
+      # so the job runs the argument sets the moment `MIRI` carries any.
+      - run: just unsafe-check
+
+  coverage-shard:
+    name: coverage shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [native, v4x, v3_gfni_crypto]
+    env:
+      SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
+      SDE_SHA256: 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
+      - name: runner CPU
+        run: |
+          lscpu | grep 'Model name' || true
+          for flag in avx2 gfni vaes avx512f avx512bw avx512vl; do
+            if grep -qw "$flag" /proc/cpuinfo; then echo "$flag: yes"; else echo "$flag: no"; fi
+          done
+      - name: install Intel SDE
+        if: matrix.shard != 'native'
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors "$SDE_URL" -o "$RUNNER_TEMP/sde.tar.xz"
+          echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/sde"
+          tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP/sde" --strip-components=1
+          echo "SDE_PATH=$RUNNER_TEMP/sde" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$GITHUB_WORKSPACE/.github/scripts/sde-runner.sh" >> "$GITHUB_ENV"
+      - name: emulated tier executes
+        if: matrix.shard != 'native'
+        run: >
+          SIMD_BACKEND=${{ matrix.shard }} BUTTERFLY_FFT_REQUIRE_TIER=${{ matrix.shard }}
+          cargo test --locked --all-features --test backend -- --nocapture
+      # The native shard runs unforced, portable, and lower-tier passes;
+      # the other shards enforce their requested higher tiers under SDE.
+      - run: just cover-shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}/
+          if-no-files-found: error
+          retention-days: 3
+
+  cover:
+    name: coverage gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: coverage-shard
+    if: always()
+    steps:
+      - name: every shard succeeded
+        run: test '${{ needs.coverage-shard.result }}' = success
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
+      # The shards' profraw files and identity records, one directory per
+      # artifact: `coverage-native/`, `coverage-v4x/`, `coverage-v3_gfni_crypto/`.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+      - run: just cover-merge
+
+  cross:
+    name: cross-build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-unknown-linux-gnu, wasm32-wasip1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --target ${{ matrix.target }} --no-default-features
+
+  msrv:
+    name: msrv 1.93
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain name matches `MSRV` in `crate.just`, which `just msrv`
+      # selects with `cargo +MSRV`.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+      - run: just msrv
+
+  deps:
+    name: dependency boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # `just deps` checks the allowlist; this job pins the exact set.
+      # `simdispatch` is the single backend-selection source and `fgf` the
+      # field dependency; `archmage` enters only with the `simd` feature.
+      # The structured matrices and codecs above this crate (gfm, poly-ring,
+      # structmat) and dev-only accelerators (rayon, rand) must not return as
+      # direct dependencies.
+      - name: assert dependency set
+        run: |
+          base=$(cargo tree --no-default-features --edges normal --depth 1 --prefix none --no-dedupe \
+                   | awk 'NF {print $1}' | sort -u | grep -v '^butterfly-fft$' || true)
+          all=$(cargo tree --all-features --edges normal --depth 1 --prefix none --no-dedupe \
+                   | awk 'NF {print $1}' | sort -u | grep -v '^butterfly-fft$' || true)
+          echo "base direct dependencies: ${base:-<none>}"
+          echo "all-feature direct dependencies: ${all:-<none>}"
+          if [ "$base" != "$(printf 'fgf\nsimdispatch')" ]; then
+            echo "::error::expected fgf and simdispatch without features, got: $base"
+            exit 1
+          fi
+          if [ "$all" != "$(printf 'archmage\nfgf\nsimdispatch')" ]; then
+            echo "::error::expected archmage, fgf and simdispatch with all features, got: $all"
+            exit 1
+          fi
+          for forbidden in gfm poly-ring structmat rayon rand; do
+            if echo "$all" | grep -qx "$forbidden"; then
+              echo "::error::forbidden direct dependency: $forbidden"
+              exit 1
+            fi
+          done

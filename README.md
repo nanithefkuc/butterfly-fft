@@ -16,9 +16,9 @@ interpolation, and the transform layer underneath erasure coding.
 
 | Main property | What it provides |
 | --- | --- |
-| Checked public geometry | Plans validate domains; execution checks buffer lengths and byte-row geometry before transforming. |
+| Checked public geometry | Plans validate domains at construction; execution checks buffer lengths, selections, ranges, and byte-row geometry before touching any buffer. |
 | Reusable preparation | Plans own precomputed tables; additive execution and NTT execution with reusable scratch allocate nothing in steady state. |
-| Runtime SIMD | Dedicated additive byte-row butterflies for `Gf8B` and `Gf16` on x86 and `AArch64`, with portable fallbacks. |
+| Runtime SIMD | Dedicated additive byte-row butterflies for one-byte degree-8 binary fields and the `Rijndael16` tower on x86, with portable fallbacks everywhere else. |
 | Restricted evaluation | Selected-output, range, truncated, and high-coset additive transforms. |
 | Basis conversion | Bit and Cantor bases, coordinate maps, and monomial/novel coefficient conversion. |
 | Portable builds | `no_std` with `alloc`, without architecture-specific compiler flags. |
@@ -35,16 +35,16 @@ same `fgf` release as the library so field types match:
 
 ```toml
 [dependencies]
-butterfly-fft = "=1.0.2"
-fgf = "=1.1.0"
+butterfly-fft = "=2.0.0"
+fgf = "=4.1.0"
 ```
 
 For portable `no_std` execution, plans and tables still require `alloc`:
 
 ```toml
 [dependencies]
-butterfly-fft = { version = "=1.0.2", default-features = false }
-fgf = { version = "=1.1.0", default-features = false }
+butterfly-fft = { version = "=2.0.0", default-features = false }
+fgf = { version = "=4.1.0", default-features = false }
 ```
 
 ## Quick start
@@ -54,22 +54,27 @@ the monomial basis is converted before evaluation; interpolation and the
 reverse conversion recover the original coefficients:
 
 ```rust
-use butterfly_fft::{TransformPlan, basis::{monomial_to_novel, novel_to_monomial}};
-use fgf::{Gf16, gf16};
+use butterfly_fft::basis::{monomial_to_novel, novel_to_monomial};
+use butterfly_fft::transform::TransformPlan;
+use fgf::binary::Rijndael16;
+use fgf::extension::Extension;
+use fgf::{Elem, FieldElem, FiniteField};
 
-let plan = TransformPlan::<Gf16>::new(4).unwrap();
+type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+
+let plan = TransformPlan::<Gf16>::new(4);
 // p(x) = 3 + 2x.
-let coefficients = [3, 2, 0, 0].map(gf16::Elem::from_raw);
+let coefficients = [3, 2, 0, 0].map(Elem::<Gf16>::from_raw);
 let mut values = coefficients;
-monomial_to_novel(&mut values, &plan).unwrap();
-plan.forward(&mut values).unwrap();
+monomial_to_novel(&mut values, &plan);
+plan.forward(&mut values);
 for (index, value) in values.iter().enumerate() {
-    let expected = gf16::Elem::from_raw(3)
-        .add(gf16::Elem::from_raw(2).mul(plan.point_element(index)));
+    let expected = Elem::<Gf16>::from_raw(3)
+        .add(Elem::<Gf16>::from_raw(2).mul(plan.point_element(index)));
     assert_eq!(*value, expected);
 }
-plan.inverse(&mut values).unwrap();
-novel_to_monomial(&mut values, &plan).unwrap();
+plan.inverse(&mut values);
+novel_to_monomial(&mut values, &plan);
 assert_eq!(values, coefficients);
 ```
 
@@ -78,40 +83,55 @@ column. Buffers hold `size` contiguous rows of `row_len` bytes, with packed
 little-endian field elements inside each row:
 
 ```rust
-use butterfly_fft::TransformPlan;
-use fgf::Gf16;
+use butterfly_fft::transform::TransformPlan;
+use fgf::binary::Rijndael16;
+use fgf::extension::Extension;
+use fgf::FiniteField;
 
-let plan = TransformPlan::<Gf16>::new(16).unwrap();
+type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+
+let plan = TransformPlan::<Gf16>::new(16);
 let mut rows = [0x5au8; 16 * 64];
 let coefficients = rows;
 
-plan.forward_bytes(&mut rows, 64).unwrap();
-plan.inverse_bytes(&mut rows, 64).unwrap();
+plan.forward_bytes(&mut rows, 64);
+plan.inverse_bytes(&mut rows, 64);
 assert_eq!(rows, coefficients);
 ```
 
 ## Supported fields and domains
 
 Both transform families require power-of-two sizes and cap the domain at
-`2^transform::MAX_LOG_SIZE` points. Additive domains are also bounded by the
-binary field's dimension; NTT domains require a primitive root of the requested
-order.
+`TransformPlan::MAX_SIZE` or `NttPlan::MAX_SIZE` points (a `2^20` table cap,
+tightened further by the field's own extension degree for additive plans).
+Additive domains are also bounded by the binary field's dimension; NTT
+domains require a primitive root of the requested order.
 
 | Transform | Field markers | Domain | Acceleration |
 | --- | --- | --- | --- |
-| Additive FFT | `Gf8B`, `Gf16` | binary subspace or affine coset | dedicated x86 and `AArch64` byte-row butterflies |
-| Additive FFT | `Gf8D`, `Gf32`, `Gf64`, `FanPaar8`, `FanPaar16`, `FanPaar32`, `FanPaar64` | binary subspace or affine coset | portable butterflies |
-| NTT | `Goldilocks`, `QuadMersenne31` | every power-of-two size up to the plan cap | `fgf` field kernels |
+| Additive FFT | any `BinaryField + FieldBuffer`: flat `FiniteField<2, N, R>` rows and binary extension towers | binary subspace or affine coset | x86 GFNI/AVX2/SSSE3 byte-row butterflies for one-byte degree-8 fields and `Rijndael16`; portable otherwise |
+| NTT | `HasGenerator` fields: `Goldilocks`, `QuadMersenne31` | every power-of-two size up to the plan cap | `fgf` field kernels |
+| NTT | `NttPlan::with_root` over any `FieldBuffer` prime or extension field | sizes dividing the multiplicative group order, up to the plan cap | `fgf` field kernels |
 | NTT | `Mersenne31` | sizes one and two | `fgf` field kernels |
 | NTT | binary fields | identity only (size one) | portable |
 
+There are no `AArch64` SIMD butterflies: `AArch64` and WebAssembly run the
+portable scalar path.
+
 ## Additive transforms
 
-`TransformPlan::new` uses the bit basis. `with_basis` accepts an independent
-ordered basis, and `with_shift` translates its span into an affine coset.
-With `std`, `TransformPlan::shared` caches unshifted bit-basis plans per field
-and size process-wide. `transform::PlanCache` provides an owned, droppable
-cache without requiring `std`.
+[`TransformPlan::new`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.new)
+uses the bit basis,
+[`new_shifted`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.new_shifted)
+translates that span into an affine coset,
+[`with_basis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.with_basis)
+accepts an independent ordered basis, and
+[`with_basis_and_shift`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.with_basis_and_shift)
+combines a custom basis with a coset shift.
+With `std`, [`TransformPlan::shared`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.shared)
+caches unshifted bit-basis plans per field and size process-wide.
+[`transform::PlanCache`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.PlanCache.html)
+provides an owned, droppable cache without requiring `std`.
 
 | Operation | Contract |
 | --- | --- |
@@ -126,14 +146,21 @@ cache without requiring `std`.
 
 Restricted transforms define only their documented output rows; other rows
 may hold intermediate values. The
-[transform module](https://github.com/nanithefkuc/butterfly-fft/blob/main/src/transform.rs)
+[transform module](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/index.html)
 owns the per-operation input and scratch requirements.
 
-The [basis module](https://github.com/nanithefkuc/butterfly-fft/blob/main/src/basis.rs)
-provides `BitBasis`, `CantorBasis`, and `CoordinateMap` for domain coordinates.
-`monomial_to_novel` and `novel_to_monomial` convert polynomial coefficients;
-their `_scratch` forms borrow workspace instead of allocating it. Domain basis
-selection and polynomial coefficient conversion are distinct operations.
+The
+[basis module](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/index.html)
+provides [`BitBasis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/struct.BitBasis.html),
+[`CantorBasis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/struct.CantorBasis.html),
+and [`CoordinateMap`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/struct.CoordinateMap.html)
+for domain coordinates. `monomial_to_novel` and `novel_to_monomial` convert
+polynomial coefficients; their `_scratch` forms borrow workspace instead of
+allocating it, and
+[`evaluate_bytes_scratch`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/fn.evaluate_bytes_scratch.html)
+composes monomial-to-novel conversion with a forward byte transform.
+Domain basis selection and polynomial coefficient conversion are distinct
+operations.
 
 ## Number-theoretic transforms
 
@@ -143,34 +170,35 @@ by the inverse domain size. Construction prepares the tables, while
 `plan.scratch(row_len)` allocates reusable execution workspace:
 
 ```rust
-use butterfly_fft::NttPlan;
-use fgf::Goldilocks;
+use butterfly_fft::ntt::NttPlan;
+use fgf::prime::Goldilocks;
 
-let plan = NttPlan::<Goldilocks>::new(4).unwrap();
+let plan = NttPlan::<Goldilocks>::new(4);
 let mut rows = [0u8; 32];
 rows[..8].copy_from_slice(&1u64.to_le_bytes());
 let original = rows;
-let mut scratch = plan.scratch(8).unwrap();
+let mut scratch = plan.scratch(8);
 
-plan.forward_bytes_scratch(&mut rows, 8, &mut scratch).unwrap();
+plan.forward_bytes_scratch(&mut rows, 8, &mut scratch);
 for lane in rows.chunks_exact(8) {
     assert_eq!(lane, 1u64.to_le_bytes());
 }
-plan.inverse_bytes_scratch(&mut rows, 8, &mut scratch).unwrap();
+plan.inverse_bytes_scratch(&mut rows, 8, &mut scratch);
 assert_eq!(rows, original);
 ```
+
+[`NttPlan::new`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/struct.NttPlan.html#method.new)
+requires the field to provide a primitive root (`HasGenerator`);
+[`NttPlan::with_root`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/struct.NttPlan.html#method.with_root)
+accepts any `FieldBuffer` prime or extension field with an explicitly
+supplied primitive root.
 
 Prime-field input lanes are canonicalized before execution. Round trips
 preserve field values; encoded bytes return unchanged when the input was
 canonical. Consumers choose padding and truncation for convolution; an NTT
 plan transforms exactly its declared domain. The
-[NTT module](https://github.com/nanithefkuc/butterfly-fft/blob/main/src/ntt.rs)
+[NTT module](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/index.html)
 defines the transform convention and workspace requirements.
-
-Four-step NTT experiments use `internals::FourStepPlan` and
-`internals::FourStepScratch`, with explicit construction and scratch preparation.
-Stable `NttPlan` and `NttScratch` do not prepare or retain that experimental
-state. These experiment types are not part of the stable API.
 
 ## Features
 
@@ -179,33 +207,57 @@ state. These experiment types are not part of the stable API.
 | default | enables `std` and runtime-dispatched `simd` |
 | `std` | shared plan and basis caches, plus `fgf` runtime support |
 | `simd` | architecture-specific butterfly and field kernels; implies `std` |
-| `internals` | re-export-only facade of factor tables, tuning APIs, and experimental four-step plans |
+| `simd512` | forwards fgf's 64-byte AVX-512 kernels to dispatched fgf calls; implies `simd` |
+| `internals` | re-export-only facade of factor tables and tuning APIs |
 
 Without default features, the crate uses `no_std` plus `alloc` and portable
 scalar execution. There is no separate `alloc` feature: plans always allocate.
 Nothing behind `internals` is a compatibility promise; those APIs may change
 or disappear in any release.
 
-## Platforms and backends
+## Modules and backends
+
+The public surface has one path per item. [`basis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/index.html),
+[`transform`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/index.html),
+and [`ntt`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/index.html)
+are the module facades; the backend queries
+[`Backend`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/index.html#reexports),
+[`backend()`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/fn.backend.html),
+and [`backend_for::<F>()`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/fn.backend_for.html)
+live at the crate root.
 
 | Additive butterfly backend | Target |
 | --- | --- |
 | `v3_gfni_crypto` | `x86`/`x86_64` with AVX2, GFNI, and crypto capabilities |
 | `v3` | `x86`/`x86_64` AVX2 shuffle kernels |
 | `v2` | `x86`/`x86_64` SSSE3/SSE4.2 shuffle kernels |
-| `neon_aes` | `AArch64` NEON with AES/PMULL capability; uses the same butterflies as `neon` |
-| `neon` | `AArch64` NEON shuffle kernels |
-| `scalar` | portable fallback, including WebAssembly |
+| `scalar` | portable fallback, including `AArch64` and WebAssembly |
 
-`kernel::backend()` reports the process-wide additive butterfly selection;
-`kernel::backend_for::<F>()` narrows it to the tiers implemented for a field.
-Only `Gf8B` and `Gf16` have dedicated SIMD butterflies. NTTs use `fgf` field
-kernels rather than this additive backend ladder.
+`backend()` reports the process-wide additive butterfly selection;
+`backend_for::<F>()` narrows it to the tiers implemented for a field.
+Degree-eight binary fields and the `Rijndael16` tower have dedicated SIMD
+butterflies. NTTs use `fgf` field kernels rather than this additive backend
+ladder.
 
 [`simdispatch`](https://github.com/nanithefkuc/simdispatch) owns detection and
 the downgrade-only `SIMD_BACKEND` override. It may request a weaker backend
 at process startup; unsupported upgrades are ignored. Builds need no global
 target-feature flags.
+
+## Errors and panics
+
+Every fallible constructor returns a single-condition error type, never a
+catch-all enum: `basis::DependentBasisError` for linearly dependent basis
+elements, `basis::NoCantorBasisError` for an uncompletable Cantor chain, and
+`ntt::InvalidRootError` for a non-primitive root of unity.
+
+Everything else is a precondition. Invalid sizes beyond a plan's `MAX_SIZE`,
+zero or non-representable row lengths, mismatched buffer or scratch lengths,
+invalid selections, ranges, and active prefixes panic before any destination
+or scratch is mutated, naming the operation and the offending operand.
+Rejected execution leaves destination and scratch unchanged. Checked geometry
+does not validate semantic premises such as a truncated transform's zero
+coefficient tail.
 
 ## Layout and safety
 
@@ -214,13 +266,7 @@ point `i` is the coset shift plus the XOR of the ordered basis elements at the
 set bits of `i`. Under an unshifted bit-basis plan, point order is field
 bit-pattern order. Byte rows use `fgf`'s little-endian element encodings.
 
-The public API is safe but not constant-time. Additive execution and basis
-conversion return `TransformError` for invalid buffer, workspace, selection,
-range, active prefix, or byte-row geometry. NTT methods return `NttError`.
-Rejected execution leaves destination and scratch unchanged. All error types implement
-`core::error::Error`, including without `std`, and their enums are
-non-exhaustive. Checked geometry does not validate semantic premises such as
-a truncated transform's zero coefficient tail.
+The public API is safe but not constant-time.
 
 ## Performance
 
@@ -250,6 +296,8 @@ just build       # release build with all features
 just features    # no-default, default, and all-feature tests
 just test
 just doc
+just api         # check the committed public-API inventory under `api/`
+just validate    # the pre-PR gate: lint, deps, doc, coverage gaps, unsafe-check, cover
 ```
 
 ## License
