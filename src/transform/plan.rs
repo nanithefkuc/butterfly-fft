@@ -801,23 +801,22 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
     /// coefficient prefix and restricts output to `range`.
     ///
     /// For `active > 0`, rows `active..size` are treated as implicit zero
-    /// coefficients and are not read as inputs. Rows in `range` and
-    /// intermediate rows outside it may be overwritten during execution.
-    /// For `active == 0`, the represented polynomial is zero: the requested
-    /// rows in `range` are canonicalized in place, and no row outside
-    /// `range` is read.
+    /// coefficients and are not read as inputs; on the requested rows the
+    /// result is identical to a full forward transform of the zero-padded
+    /// active prefix. Rows in `range` and intermediate rows outside it may be
+    /// overwritten during execution. For `active == 0`, no butterflies run:
+    /// the requested rows in `range` are canonicalized in place and no row
+    /// outside `range` is read or written.
     ///
     /// Butterflies whose entire high coefficient half lies in the zero
     /// region reduce to a copy with no field multiply, so the padding
     /// between the message dimension and the power-of-two domain costs no
-    /// arithmetic. On the requested rows the result is identical to a full
-    /// forward transform.
+    /// arithmetic.
     ///
     /// # Panics
     /// As [`TransformPlan::forward_bytes`], and unless `active <= size` and
     /// `range.start <= range.end <= size`. Nothing is mutated before every
-    /// check passes. The zero coefficient tail is a caller precondition and
-    /// is not checked.
+    /// check passes.
     pub fn forward_bytes_truncated_range(
         &self,
         rows: &mut [u8],

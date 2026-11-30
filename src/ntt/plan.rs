@@ -453,7 +453,7 @@ impl<F: FieldBuffer> NttPlan<F> {
         }
     }
 
-    /// The batched region-pass candidate: the same stages, pairs, and
+    /// The batched region-pass schedule: the same stages, pairs, and
     /// twiddles as [`NttPlan::butterflies_packed`], with the four packed
     /// operations applied to whole runs of pairs instead of one pair at a
     /// time. Runs never cross a block: the low and high regions of one

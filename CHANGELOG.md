@@ -25,12 +25,16 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The `fgf` dependency resolves the registry release `=4.1.0` and
+- **Breaking:** the `fgf` dependency resolves the registry release `=4.1.0` and
   `simdispatch` the registry release `=0.2.0`, matching every other consumer
   in the closure, so one `fgf`, one `simdispatch`, and one `Backend` type
-  compile in a graph that also contains the polynomial crates (#13).
-  Migration: update `fgf`, `simdispatch`, and `archmage` pins together; see
-  fgf's [Migrating from 2.x](https://github.com/nanithefkuc/fgf/wiki/Migrating-from-2.x)
+  compile in a graph that also contains the polynomial crates, and the crate
+  adopts `fgf` 4.x's `BinaryField` + `FieldBuffer` markers in place of the
+  removed `ButterflyKernels` trait (#13).
+  Migration: update `fgf`, `simdispatch`, and `archmage` pins together,
+  replace `ButterflyKernels` bounds with
+  `fgf::binary::BinaryField + fgf::FieldBuffer`, and see fgf's
+  [Migrating from 2.x](https://github.com/nanithefkuc/fgf/wiki/Migrating-from-2.x)
   and [Migrating from 3.x](https://github.com/nanithefkuc/fgf/wiki/Migrating-from-3.x)
   guides.
 - **Breaking:** the public surface is one path per item (#15). The root
