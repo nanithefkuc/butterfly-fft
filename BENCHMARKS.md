@@ -7,7 +7,7 @@ Units live in the column headers, `-` marks an unavailable measurement, and
 
 | Transforms | Page | Campaign | Competitors |
 | --- | --- | --- | --- |
-| `NttPlan` over `Goldilocks`, `QuadMersenne31` | [Multiplicative NTT](benchmarks/ntt.md) | `ntt`, `ntt_competitor` | FastECC |
+| `NttPlan` over `Goldilocks`, `QuadMersenne31`, and `FiniteField<0xFFF0_0001, 1>` | [Multiplicative NTT](benchmarks/ntt.md) | `ntt`, `ntt_competitor`, `ntt_same_field` | FastECC |
 | `TransformPlan` over `FiniteField<2, 16, Extension<Rijndael16, 2>>`, `FiniteField<2, 8, Polynomial<AES>>` | [Additive transforms](benchmarks/additive.md) | `raw_afft` | Leopard-RS 1.x, nanors, additive-fft-reed-solomon |
 
 ## Hosts
@@ -62,6 +62,20 @@ See [#23](https://github.com/nanithefkuc/butterfly-fft/issues/23).
 | Wide AVX-512 control throughput (B/A) | 0.980–1.101 |
 | Wide GF(2^8) LUT control throughput (B/A) | 0.998–1.006 |
 
+**Same-field NTT.** The Rust arm uses the transform source at `f4d87d5`;
+the native arm uses the pinned FastECC AVX2 build. Both receive identical
+canonical residue rows and the same root of unity. Resetting input and row
+pointers is untimed. Natural-order contiguous output, including
+normalization for inverse, is timed. The Rust arm uses a prepared plan and
+scratch; FastECC retains the setup performed by its native transform entry.
+Each cell uses the median of six per-process Criterion time medians
+converted to throughput. Arm registration order is balanced across runs.
+The per-operation timer is identical for both arms.
+
+| Same-field NTT control | Value |
+| --- | --- |
+| FastECC throughput, V4x panel / V3 panel (min / median / max) | 0.977 / 1.000 / 1.070 |
+
 ## Number format
 
 Values are reported to three significant figures without rounding integer
@@ -111,3 +125,11 @@ chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" \
 Give each process a separate `CARGO_TARGET_DIR` and read `median.point_estimate`
 from its Criterion `new/estimates.json` results. Filter by transform family,
 direction, and the geometries listed in the paired rows.
+
+For the same-field NTT rows, build `ntt_same_field` with
+`cargo bench --locked --bench ntt_same_field --no-run` in `benchmarks/afft`.
+Run the executable directly as above, with `'^ntt_same_field/'` as the
+filter. For each tier, use `BUTTERFLY_FFT_BENCH_FASTECC_FIRST` in the order
+`0, 1, 1, 0, 0, 1`; set `SIMD_BACKEND=v3` for the AVX2 comparison and
+`SIMD_BACKEND=v4x` for the host-best Rust comparison. Record the printed
+residue backend and use a separate Criterion output directory for each run.

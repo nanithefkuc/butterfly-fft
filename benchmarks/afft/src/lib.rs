@@ -25,6 +25,9 @@ unsafe extern "C" {
     fn butterfly_fft_fastecc_fill(state: *mut FastEccNtt, seed: u32);
     fn butterfly_fft_fastecc_forward(state: *mut FastEccNtt);
     fn butterfly_fft_fastecc_inverse(state: *mut FastEccNtt);
+    fn butterfly_fft_fastecc_set_input(state: *mut FastEccNtt, input: *const u32);
+    fn butterfly_fft_fastecc_forward_into(state: *mut FastEccNtt, output: *mut u32);
+    fn butterfly_fft_fastecc_inverse_normalized_into(state: *mut FastEccNtt, output: *mut u32);
     fn butterfly_fft_fastecc_data(state: *const FastEccNtt) -> *const u32;
     fn butterfly_fft_fastecc_free(state: *mut FastEccNtt);
 }
@@ -246,10 +249,29 @@ pub struct FastEccNttBuffer {
     lanes: usize,
 }
 
+/// Modulus of FastECC's default prime field.
+const FASTECC_MODULUS: u32 = 0xFFF0_0001;
+
 impl FastEccNttBuffer {
     /// Allocate and fill with deterministic field elements.
+    ///
+    /// # Panics
+    /// Panics unless `points` is a power of two no larger than the field's
+    /// `2^20` root domain, `lanes` is nonzero, and the payload size in bytes
+    /// fits [`isize`].
     #[must_use]
     pub fn new(points: usize, lanes: usize, seed: u32) -> Self {
+        assert!(
+            points.is_power_of_two() && points <= 1 << 20,
+            "FastECC geometry requires a power-of-two point count within 2^20"
+        );
+        assert!(lanes != 0, "FastECC lanes must be nonzero");
+        assert!(
+            points
+                .checked_mul(lanes)
+                .is_some_and(|len| len <= isize::MAX as usize / size_of::<u32>()),
+            "FastECC payload size exceeds isize::MAX"
+        );
         // SAFETY: the sizes match the allocation contract; the fill runs
         // before any other pointer escapes.
         let raw = unsafe { butterfly_fft_fastecc_new(points, lanes) };
@@ -271,7 +293,7 @@ impl FastEccNttBuffer {
         self.lanes
     }
 
-    /// The flat `points × lanes` element buffer, row-major.
+    /// The physical `points × lanes` storage, irrespective of logical row order.
     #[must_use]
     pub fn data(&self) -> &[u32] {
         // SAFETY: `data` returns a pointer to the live `points × lanes`
@@ -295,6 +317,63 @@ impl FastEccNttBuffer {
     pub fn inverse(&mut self) {
         // SAFETY: the same invariants as `forward` hold.
         unsafe { butterfly_fft_fastecc_inverse(self.raw) };
+    }
+
+    /// Copy canonical field elements into the native payload and reset the
+    /// block table to natural physical row order.
+    ///
+    /// The input is the `points × lanes` row-major element sequence. Every
+    /// value must be below `FASTECC_MODULUS`; that contract is checked in
+    /// debug builds only.
+    ///
+    /// # Panics
+    /// Panics if `input` does not contain exactly `points × lanes` elements.
+    pub fn set_input(&mut self, input: &[u32]) {
+        assert_eq!(
+            input.len(),
+            self.points * self.lanes,
+            "FastECC input length must equal points times lanes"
+        );
+        debug_assert!(
+            input.iter().all(|&value| value < FASTECC_MODULUS),
+            "FastECC input elements must be canonical field elements"
+        );
+        // SAFETY: `input` holds exactly `points × lanes` readable elements,
+        // and the native side copies that many into its live payload before
+        // resetting the block table.
+        unsafe { butterfly_fft_fastecc_set_input(self.raw, input.as_ptr()) };
+    }
+
+    /// Native forward transform, written to `output` in logical row order.
+    ///
+    /// # Panics
+    /// Panics if `output` does not contain exactly `points × lanes` elements.
+    pub fn forward_into(&mut self, output: &mut [u32]) {
+        assert_eq!(
+            output.len(),
+            self.points * self.lanes,
+            "FastECC output length must equal points times lanes"
+        );
+        // SAFETY: `output` has exactly `points × lanes` writable elements, and
+        // the native side reads every live block through its block table.
+        unsafe { butterfly_fft_fastecc_forward_into(self.raw, output.as_mut_ptr()) };
+    }
+
+    /// Native inverse transform, normalized by `points^-1`, written to
+    /// `output` in logical row order.
+    ///
+    /// # Panics
+    /// Panics if `output` does not contain exactly `points × lanes` elements.
+    pub fn inverse_normalized_into(&mut self, output: &mut [u32]) {
+        assert_eq!(
+            output.len(),
+            self.points * self.lanes,
+            "FastECC output length must equal points times lanes"
+        );
+        // SAFETY: `output` has exactly `points × lanes` writable elements, and
+        // the native side reads every live block through its block table while
+        // applying the inverse factor prepared during construction.
+        unsafe { butterfly_fft_fastecc_inverse_normalized_into(self.raw, output.as_mut_ptr()) };
     }
 }
 
@@ -361,5 +440,51 @@ mod tests {
             let expected = (u64::from(input) * points as u64) % modulus;
             assert_eq!(u64::from(got), expected);
         }
+    }
+
+    #[test]
+    fn fastecc_native_bridge_preserves_logical_rows_and_normalizes() {
+        let points = 16usize;
+        let lanes = 2usize;
+        let mut buffer = FastEccNttBuffer::new(points, lanes, 0xDEAD_BEEF);
+
+        // An impulse at point one transforms to successive powers of the
+        // primitive root `19^((FASTECC_MODULUS - 1) / 16)`.
+        let mut input = vec![0u32; points * lanes];
+        input[lanes] = 1;
+        let mut expected = vec![0u32; points * lanes];
+        let root = 0xcfdc_f524u64;
+        let mut power = 1;
+        for row in expected.chunks_exact_mut(lanes) {
+            row[0] = power as u32;
+            power = (power * root) % u64::from(FASTECC_MODULUS);
+        }
+
+        let mut forward = vec![0u32; points * lanes];
+        buffer.set_input(&input);
+        buffer.forward_into(&mut forward);
+        assert_eq!(
+            forward, expected,
+            "forward output is not in logical row-table order"
+        );
+
+        // A forward transform permutes the block table; a second pass must
+        // begin from the natural physical row order set by `set_input`.
+        buffer.set_input(&input);
+        buffer.forward_into(&mut forward);
+        assert_eq!(
+            forward, expected,
+            "set_input did not reset the block table before the transform"
+        );
+
+        // The normalized inverse must restore the exact canonical input.
+        buffer.set_input(&input);
+        buffer.forward_into(&mut forward);
+        let mut restored = vec![u32::MAX; points * lanes];
+        buffer.inverse_normalized_into(&mut restored);
+        assert_eq!(
+            restored, input,
+            "normalized inverse did not restore the canonical input"
+        );
     }
 }

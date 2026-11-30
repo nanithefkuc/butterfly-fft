@@ -24,6 +24,10 @@ harness = false
 name = "ntt_competitor"
 harness = false
 
+[[bench]]
+name = "ntt_same_field"
+harness = false
+
 [profile.bench]
 lto = "thin"
 codegen-units = 1
