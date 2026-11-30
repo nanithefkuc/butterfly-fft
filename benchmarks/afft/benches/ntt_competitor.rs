@@ -11,13 +11,7 @@
 //! Every arm is validated against its own round-trip contract before any
 //! timing at every geometry: `butterfly-fft` inverts to its input exactly,
 //! and FastECC's unnormalized inverse scales its input by the point count.
-//! Where the `butterfly-fft` round trip fails on the active backend — on
-//! GFNI hosts the Goldilocks packed kernels in released `fgf` compute
-//! incorrect values through this transform for buffers of 256 elements and
-//! up — its cells are skipped with a notice rather than timed, while the
-//! FastECC arm (which does not use `fgf`) still covers every geometry. See
-//! the "Known correctness finding" note in `BENCHMARKS.md`. Run one smoke
-//! pass with `-- --test`.
+//! Run one smoke pass with `-- --test`.
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -25,8 +19,8 @@ use std::time::Duration;
 use butterfly_fft::ntt::NttPlan;
 use butterfly_fft_bench::FastEccNttBuffer;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use fgf::Goldilocks;
-use fgf::field::Field;
+use fgf::prime::Goldilocks;
+use fgf::{Elem, FieldBuffer, FieldElem};
 
 const SIZES: [usize; 6] = [64, 256, 1024, 4096, 16384, 65536];
 const LANES: [usize; 3] = [1, 4, 16];
@@ -36,31 +30,30 @@ const FASTECC_MODULUS: u64 = 0xFFF00001;
 /// Fixed-seed LCG, reduced into the field by the canonicalizing read.
 fn fill(bytes: &mut [u8], seed: u64) {
     let mut state = seed;
-    for slot in bytes.chunks_exact_mut(<Goldilocks as Field>::BYTES) {
+    for slot in bytes.chunks_exact_mut(<Goldilocks as FieldBuffer>::BYTES) {
         state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        let value =
-            <Goldilocks as Field>::decode(&state.to_le_bytes()[..<Goldilocks as Field>::BYTES]);
-        <Goldilocks as Field>::encode(slot, value.add(<Goldilocks as Field>::Elem::ZERO));
+        let value = <Goldilocks as FieldBuffer>::decode(
+            &state.to_le_bytes()[..<Goldilocks as FieldBuffer>::BYTES],
+        );
+        <Goldilocks as FieldBuffer>::encode(slot, FieldElem::add(value, Elem::<Goldilocks>::ZERO));
     }
 }
 
-/// Validate both arms at one geometry before anything is timed. Returns
-/// whether the `butterfly-fft` arm is exact at this geometry on the active
-/// backend; the FastECC arm is asserted directly.
-fn validate(size: usize, lanes: usize) -> bool {
-    let row_len = lanes * <Goldilocks as Field>::BYTES;
-    let plan = NttPlan::<Goldilocks>::new(size).expect("supported size");
-    let mut scratch = plan.scratch(row_len).expect("scratch");
+/// Validate both arms at one geometry before anything is timed. The
+/// `butterfly-fft` round trip is asserted directly; the FastECC arm's
+/// unnormalized inverse is checked against the point-count scaling.
+fn validate(size: usize, lanes: usize) {
+    let row_len = lanes * <Goldilocks as FieldBuffer>::BYTES;
+    let plan = NttPlan::<Goldilocks>::new(size);
+    let mut scratch = plan.scratch(row_len);
     let mut rows = vec![0u8; size * row_len];
     fill(&mut rows, 0x1234_5678);
     let original = rows.clone();
-    plan.forward_bytes_scratch(&mut rows, row_len, &mut scratch)
-        .expect("geometry");
-    plan.inverse_bytes_scratch(&mut rows, row_len, &mut scratch)
-        .expect("geometry");
-    let butterfly_exact = rows == original;
+    plan.forward_bytes_scratch(&mut rows, row_len, &mut scratch);
+    plan.inverse_bytes_scratch(&mut rows, row_len, &mut scratch);
+    assert_eq!(rows, original, "butterfly-fft NTT round trip diverged");
 
     let mut fastecc = FastEccNttBuffer::new(size, lanes, 0x1234_5678);
     let reference = fastecc.data().to_vec();
@@ -70,24 +63,17 @@ fn validate(size: usize, lanes: usize) -> bool {
         let expected = (u64::from(input) * size as u64) % FASTECC_MODULUS;
         assert_eq!(u64::from(got), expected, "FastECC round trip diverged");
     }
-    butterfly_exact
 }
 
 fn comparison(criterion: &mut Criterion) {
-    let bytes_per_elem = <Goldilocks as Field>::BYTES;
+    let bytes_per_elem = <Goldilocks as FieldBuffer>::BYTES;
     for &size in SIZES.iter() {
         for &lanes in LANES.iter() {
-            let butterfly_exact = validate(size, lanes);
-            if !butterfly_exact {
-                println!(
-                    "note: butterfly-fft NTT round trip fails at p{size}_l{lanes} on this \
-                     backend; timing the FastECC arm only (see BENCHMARKS.md)"
-                );
-            }
+            validate(size, lanes);
 
             let row_len = lanes * bytes_per_elem;
-            let plan = NttPlan::<Goldilocks>::new(size).expect("supported size");
-            let mut scratch = plan.scratch(row_len).expect("scratch");
+            let plan = NttPlan::<Goldilocks>::new(size);
+            let mut scratch = plan.scratch(row_len);
             let mut rows = vec![0u8; size * row_len];
             fill(&mut rows, 0x243F_6A88);
             let mut fastecc = FastEccNttBuffer::new(size, lanes, 0x243F_6A88);
@@ -100,26 +86,23 @@ fn comparison(criterion: &mut Criterion) {
                 group.warm_up_time(Duration::from_secs(1));
                 group.measurement_time(Duration::from_secs(3));
 
-                if butterfly_exact {
-                    group.bench_function(format!("butterfly-fft-goldilocks/{case}"), |bencher| {
-                        bencher.iter(|| {
-                            if direction == "forward" {
-                                plan.forward_bytes_scratch(
-                                    black_box(&mut rows),
-                                    row_len,
-                                    black_box(&mut scratch),
-                                )
-                            } else {
-                                plan.inverse_bytes_scratch(
-                                    black_box(&mut rows),
-                                    row_len,
-                                    black_box(&mut scratch),
-                                )
-                            }
-                            .expect("validated geometry");
-                        });
+                group.bench_function(format!("butterfly-fft-goldilocks/{case}"), |bencher| {
+                    bencher.iter(|| {
+                        if direction == "forward" {
+                            plan.forward_bytes_scratch(
+                                black_box(&mut rows),
+                                row_len,
+                                black_box(&mut scratch),
+                            );
+                        } else {
+                            plan.inverse_bytes_scratch(
+                                black_box(&mut rows),
+                                row_len,
+                                black_box(&mut scratch),
+                            );
+                        }
                     });
-                }
+                });
                 group.bench_function(format!("fastecc-gf(0xfff00001)/{case}"), |bencher| {
                     bencher.iter(|| {
                         if direction == "forward" {
