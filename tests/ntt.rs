@@ -217,6 +217,50 @@ fn quad_mersenne31_wide_rows_match_single_lane_transforms() {
     }
 }
 
+/// Goldilocks rows wider than the packed boundary, including a partial
+/// vector tail, agree with the independent direct DFT at one small size and
+/// invert exactly.
+#[test]
+fn goldilocks_wide_rows_match_direct_dft_and_invert() {
+    const SIZE: usize = 32;
+    const LANES: usize = 17;
+    let element = <Goldilocks as FieldBuffer>::BYTES;
+    let row_len = LANES * element;
+    let plan = NttPlan::<Goldilocks>::new(SIZE);
+    let mut rng = Rng(0x0055_aa55_1234_5670);
+    let lanes: Vec<Vec<Elem<Goldilocks>>> = (0..LANES).map(|_| rng.elems(SIZE)).collect();
+
+    let mut rows = vec![0u8; SIZE * row_len];
+    for point in 0..SIZE {
+        for (lane, values) in lanes.iter().enumerate() {
+            let at = point * row_len + lane * element;
+            <Goldilocks as FieldBuffer>::encode(&mut rows[at..at + element], values[point]);
+        }
+    }
+    let pristine = rows.clone();
+    let mut scratch = plan.scratch(row_len);
+
+    plan.forward_bytes_scratch(&mut rows, row_len, &mut scratch);
+    for (lane, values) in lanes.iter().enumerate() {
+        let expected = direct_dft::<Goldilocks>(values, plan.root());
+        for (point, want) in expected.iter().enumerate() {
+            let at = point * row_len + lane * element;
+            let want_bytes = want.to_raw().to_le_bytes();
+            assert_eq!(
+                &rows[at..at + element],
+                &want_bytes[..element],
+                "Goldilocks wide lane {lane} point {point} disagrees with the direct DFT"
+            );
+        }
+    }
+
+    plan.inverse_bytes_scratch(&mut rows, row_len, &mut scratch);
+    assert_eq!(
+        rows, pristine,
+        "Goldilocks wide inverse did not restore the input"
+    );
+}
+
 #[test]
 fn goldilocks_noncanonical_input_matches_canonical() {
     let plan = NttPlan::<Goldilocks>::new(8);
@@ -528,6 +572,33 @@ fn scratch_from_a_different_field_is_rejected() {
     .expect_err("foreign scratch must panic");
     assert_panic_contains(&panic, "scratch was built for 4-byte elements");
     assert_eq!(rows, pristine);
+}
+
+/// A wide scratch built by a smaller plan passes the row check but cannot
+/// hold the plan's widest run batch; both directions reject it before
+/// touching the rows.
+#[test]
+fn wide_scratch_from_a_smaller_plan_is_rejected_both_directions() {
+    let small = NttPlan::<Goldilocks>::new(64);
+    let mut scratch = small.scratch(128);
+    let plan = NttPlan::<Goldilocks>::new(1024);
+    let row_len = 128;
+    let mut rows = vec![0xa5u8; plan.size() * row_len];
+    let pristine = rows.clone();
+
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        plan.forward_bytes_scratch(&mut rows, row_len, &mut scratch);
+    }))
+    .expect_err("smaller-plan scratch must reject the forward transform");
+    assert_panic_contains(&panic, "scratch batch too small");
+    assert_eq!(rows, pristine, "forward scratch rejection mutated the rows");
+
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        plan.inverse_bytes_scratch(&mut rows, row_len, &mut scratch);
+    }))
+    .expect_err("smaller-plan scratch must reject the inverse transform");
+    assert_panic_contains(&panic, "scratch batch too small");
+    assert_eq!(rows, pristine, "inverse scratch rejection mutated the rows");
 }
 
 /// A row length whose widest batched half overflows `usize` must not be
