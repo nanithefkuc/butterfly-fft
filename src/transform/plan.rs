@@ -1367,6 +1367,158 @@ mod tests {
         check::<Gf16>(&mut 19);
     }
 
+    /// Row lengths straddling the four-quarter fusion floor switch the full
+    /// byte walk between the codelet route and the per-butterfly route;
+    /// both must match the element-domain transform lane by lane, forward
+    /// and back. Every lane carries its own random coefficient vector, so
+    /// no two quarters repeat the same content.
+    #[test]
+    fn full_byte_walk_four_quarter_routing_matches_element_domain() {
+        fn check<F: BinaryField + FieldBuffer>(state: &mut u32, lane_counts: &[usize]) {
+            // At log_size 4 the root's quarters span `4 * row_len` bytes and
+            // a grandchild node's quarters span `row_len` bytes, so row
+            // lengths around the fusion floor cover the declined walk,
+            // root-only fusion, and fusion at both depths.
+            let log_size = 4;
+            let size = 1 << log_size;
+            let plan = TransformPlan::<F>::new(size);
+            for &lanes in lane_counts {
+                let row_len = lanes * F::BYTES;
+                let lane_elements: Vec<Vec<Elem<F>>> = (0..lanes)
+                    .map(|_| random_elements::<F>(state, size))
+                    .collect();
+                let mut rows = ::alloc::vec![0u8; size * row_len];
+                for (lane, elements) in lane_elements.iter().enumerate() {
+                    for (row, &element) in elements.iter().enumerate() {
+                        let start = row * row_len + lane * F::BYTES;
+                        F::encode(&mut rows[start..start + F::BYTES], element);
+                    }
+                }
+                let original = rows.clone();
+                plan.forward_bytes(&mut rows, row_len);
+                for (lane, elements) in lane_elements.iter().enumerate() {
+                    let mut expected = elements.clone();
+                    plan.forward(&mut expected);
+                    for (row, &element) in expected.iter().enumerate() {
+                        let start = row * row_len + lane * F::BYTES;
+                        let mut packed = [0u8; 8];
+                        F::encode(&mut packed[..F::BYTES], element);
+                        assert_eq!(
+                            &rows[start..start + F::BYTES],
+                            &packed[..F::BYTES],
+                            "lane {lane} row {row} diverged at {lanes} lanes ({})",
+                            F::NAME
+                        );
+                    }
+                }
+                plan.inverse_bytes(&mut rows, row_len);
+                assert_eq!(
+                    rows,
+                    original,
+                    "byte roundtrip failed at {lanes} lanes ({})",
+                    F::NAME
+                );
+            }
+        }
+        // Byte fields: quarters straddle the floor below, at, and above the
+        // root and the grandchild depth. The AES field reaches the codelet;
+        // the RS field declines at every node and must stay unchanged.
+        check::<Gf8B>(&mut 41, &[63, 64, 255, 256, 257]);
+        check::<Gf8D>(&mut 43, &[63, 64, 255, 256, 257]);
+        // The tower declines too; its even row lengths straddle the same
+        // floor in two-byte lanes.
+        check::<Gf16>(&mut 47, &[31, 32, 33, 64, 128]);
+    }
+
+    /// A shifted plan shares the factor-table shape, so its byte walk takes
+    /// the four-quarter codelet route at the same row lengths; it must
+    /// still match the element-domain coset transform lane by lane.
+    #[test]
+    fn shifted_plan_four_quarter_forward_matches_element_domain() {
+        fn check<F: BinaryField + FieldBuffer>(state: &mut u32) {
+            let log_size = 4;
+            let size = 1 << log_size;
+            for &lanes in &[255usize, 256, 257] {
+                let (shift, _) = shifted_random::<F>(state, 7, size);
+                let plan = bit_shifted_plan::<F>(size, shift, state);
+                let row_len = lanes * F::BYTES;
+                let lane_elements: Vec<Vec<Elem<F>>> = (0..lanes)
+                    .map(|_| random_elements::<F>(state, size))
+                    .collect();
+                let mut rows = ::alloc::vec![0u8; size * row_len];
+                for (lane, elements) in lane_elements.iter().enumerate() {
+                    for (row, &element) in elements.iter().enumerate() {
+                        let start = row * row_len + lane * F::BYTES;
+                        F::encode(&mut rows[start..start + F::BYTES], element);
+                    }
+                }
+                plan.forward_bytes(&mut rows, row_len);
+                for (lane, elements) in lane_elements.iter().enumerate() {
+                    let mut expected = elements.clone();
+                    plan.forward(&mut expected);
+                    for (row, &element) in expected.iter().enumerate() {
+                        let start = row * row_len + lane * F::BYTES;
+                        let mut packed = [0u8; 8];
+                        F::encode(&mut packed[..F::BYTES], element);
+                        assert_eq!(
+                            &rows[start..start + F::BYTES],
+                            &packed[..F::BYTES],
+                            "shifted lane {lane} row {row} diverged at {lanes} lanes ({})",
+                            F::NAME
+                        );
+                    }
+                }
+            }
+        }
+        check::<Gf8B>(&mut 53);
+        check::<Gf16>(&mut 59);
+    }
+
+    /// A truncated inverse whose active prefix fills exactly half the rows
+    /// delegates the whole low half to the full fused walk. Only that
+    /// defined prefix is checked; the untouched high half is not.
+    #[test]
+    fn truncated_inverse_reaches_full_fused_subtree() {
+        fn check<F: BinaryField + FieldBuffer>(state: &mut u32) {
+            let log_size = 6;
+            let size = 1 << log_size;
+            let active = size / 2;
+            // 256 lanes per row put every level of the recovered subtree at
+            // or above the four-quarter fusion floor.
+            let lanes = 256;
+            let row_len = lanes * F::BYTES;
+            let plan = TransformPlan::<F>::new(size);
+            let coefficients: Vec<Vec<Elem<F>>> = (0..lanes)
+                .map(|_| random_elements::<F>(state, active))
+                .collect();
+            let mut rows = ::alloc::vec![0u8; size * row_len];
+            for (lane, elements) in coefficients.iter().enumerate() {
+                for (row, &element) in elements.iter().enumerate() {
+                    let start = row * row_len + lane * F::BYTES;
+                    F::encode(&mut rows[start..start + F::BYTES], element);
+                }
+            }
+            plan.forward_bytes(&mut rows, row_len);
+            let scratch_rows = plan.inverse_bytes_truncated_scratch_rows(active);
+            let mut scratch = ::alloc::vec![0u8; scratch_rows * row_len];
+            plan.inverse_bytes_truncated_scratch(&mut rows, row_len, active, &mut scratch);
+            for (lane, elements) in coefficients.iter().enumerate() {
+                for (row, &element) in elements.iter().enumerate() {
+                    let start = row * row_len + lane * F::BYTES;
+                    let mut packed = [0u8; 8];
+                    F::encode(&mut packed[..F::BYTES], element);
+                    assert_eq!(
+                        &rows[start..start + F::BYTES],
+                        &packed[..F::BYTES],
+                        "truncated lane {lane} row {row} diverged ({})",
+                        F::NAME
+                    );
+                }
+            }
+        }
+        check::<Gf8B>(&mut 61);
+    }
+
     #[test]
     fn derivative_matches_unit_basis_formula() {
         fn check<F: BinaryField + FieldBuffer>(state: &mut u32) {

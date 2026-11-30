@@ -1,10 +1,9 @@
 # Benchmarks
 
-Public API performance and matched competitor comparisons for `butterfly-fft`
-2.0.0, one page per transform family. Every result cell reports **Tiger Lake /
-Golden Cove**. Units live in the column headers, `-` marks an unavailable
-measurement (Golden Cove was offline for this campaign), and **bold** marks
-the winning value in each row of a competitor comparison table.
+Public API performance and matched competitor comparisons for `butterfly-fft`,
+one page per transform family. Each cell reports **Tiger Lake / Golden Cove**.
+Units live in the column headers, `-` marks an unavailable measurement, and
+**bold** marks the highest displayed throughput in each competitor row.
 
 | Transforms | Page | Campaign | Competitors |
 | --- | --- | --- | --- |
@@ -14,8 +13,7 @@ the winning value in each row of a competitor comparison table.
 ## Hosts
 
 The hosts are separate machines, not interchangeable measurement controls.
-Golden Cove was unavailable when this 2.0.0 campaign ran; its column is
-retained as `-` so future measurements slot into the same layout.
+The release campaign and the wide-row pairs report Tiger Lake measurements.
 
 | Setting | Value |
 | --- | --- |
@@ -57,6 +55,12 @@ See [#23](https://github.com/nanithefkuc/butterfly-fft/issues/23).
 | Packed row threshold | 128 bytes |
 | Product region cap | 64 KiB for both packed and lane-tiled runs |
 | FastECC control throughput (B/A) | 0.950–1.016 |
+
+| Paired AFFT setting | Value |
+| --- | --- |
+| Minimum AES GFNI codelet quarter span | 256 bytes |
+| Wide AVX-512 control throughput (B/A) | 0.980–1.101 |
+| Wide GF(2^8) LUT control throughput (B/A) | 0.998–1.006 |
 
 ## Number format
 

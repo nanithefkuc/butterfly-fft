@@ -154,6 +154,144 @@ pub(super) fn rijndael16_fused_forward_gfni(
     scalar::fused_forward::<Gf16>(low_tail, high_tail, coefficient);
 }
 
+// ---------------------------------------------------------------------------
+// Two-stage four-quarter codelet, AES field
+// ---------------------------------------------------------------------------
+
+/// One fused forward butterfly on a register pair, with the scalar kernels'
+/// trivial-coefficient fast paths: zero couples the pair with one XOR and
+/// one swaps it through two.
+#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+fn pair_forward(x: &mut __m256i, y: &mut __m256i, coefficient: Elem<Gf8Aes>, scaled_by: __m256i) {
+    if coefficient.is_zero() {
+        *y = _mm256_xor_si256(*y, *x);
+    } else if coefficient.is_one() {
+        *x = _mm256_xor_si256(*x, *y);
+        *y = _mm256_xor_si256(*y, *x);
+    } else {
+        *x = _mm256_xor_si256(*x, _mm256_gf2p8mul_epi8(*y, scaled_by));
+        *y = _mm256_xor_si256(*y, *x);
+    }
+}
+
+/// One fused inverse butterfly on a register pair, with the same
+/// trivial-coefficient fast paths.
+#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+fn pair_inverse(x: &mut __m256i, y: &mut __m256i, coefficient: Elem<Gf8Aes>, scaled_by: __m256i) {
+    *y = _mm256_xor_si256(*y, *x);
+    if coefficient.is_zero() {
+        return;
+    }
+    if coefficient.is_one() {
+        *x = _mm256_xor_si256(*x, *y);
+    } else {
+        *x = _mm256_xor_si256(*x, _mm256_gf2p8mul_epi8(*y, scaled_by));
+    }
+}
+
+/// Two-stage four-quarter forward codelet over AES GF(2^8) rows.
+///
+/// Stage one applies the node butterfly with `parent`, pairing `q0` with
+/// `q2` and `q1` with `q3`; stage two applies the child butterflies with
+/// `left` and `right`, pairing `q0` with `q1` and `q2` with `q3`. Each
+/// quarter is loaded and stored exactly once, in safe unaligned 32-byte
+/// chunks with the quarter's scalar tail, and the four vectors stay in
+/// registers across both stages.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub(super) fn gf8_aes_four_quarter_forward_gfni(
+    _token: archmage::X64V3GfniCryptoToken,
+    rows: &mut [u8],
+    parent: Elem<Gf8Aes>,
+    left: Elem<Gf8Aes>,
+    right: Elem<Gf8Aes>,
+) {
+    debug_assert_eq!(rows.len() % 4, 0, "four-quarter rows must split evenly");
+    let quarter = rows.len() / 4;
+    let (q0, rest) = rows.split_at_mut(quarter);
+    let (q1, rest) = rest.split_at_mut(quarter);
+    let (q2, q3) = rest.split_at_mut(quarter);
+    let parent_scaled = _mm256_set1_epi8(parent.to_raw().cast_signed());
+    let left_scaled = _mm256_set1_epi8(left.to_raw().cast_signed());
+    let right_scaled = _mm256_set1_epi8(right.to_raw().cast_signed());
+    let (q0_lanes, q0_tail) = q0.as_chunks_mut::<32>();
+    let (q1_lanes, q1_tail) = q1.as_chunks_mut::<32>();
+    let (q2_lanes, q2_tail) = q2.as_chunks_mut::<32>();
+    let (q3_lanes, q3_tail) = q3.as_chunks_mut::<32>();
+    for (((q0_lane, q1_lane), q2_lane), q3_lane) in q0_lanes
+        .iter_mut()
+        .zip(q1_lanes.iter_mut())
+        .zip(q2_lanes.iter_mut())
+        .zip(q3_lanes.iter_mut())
+    {
+        let mut low_low = _mm256_loadu_si256(&*q0_lane);
+        let mut low_high = _mm256_loadu_si256(&*q1_lane);
+        let mut high_low = _mm256_loadu_si256(&*q2_lane);
+        let mut high_high = _mm256_loadu_si256(&*q3_lane);
+        pair_forward(&mut low_low, &mut high_low, parent, parent_scaled);
+        pair_forward(&mut low_high, &mut high_high, parent, parent_scaled);
+        pair_forward(&mut low_low, &mut low_high, left, left_scaled);
+        pair_forward(&mut high_low, &mut high_high, right, right_scaled);
+        _mm256_storeu_si256(q0_lane, low_low);
+        _mm256_storeu_si256(q1_lane, low_high);
+        _mm256_storeu_si256(q2_lane, high_low);
+        _mm256_storeu_si256(q3_lane, high_high);
+    }
+    // The tail runs the same two stages through the scalar kernels.
+    scalar::fused_forward::<Gf8Aes>(q0_tail, q2_tail, parent);
+    scalar::fused_forward::<Gf8Aes>(q1_tail, q3_tail, parent);
+    scalar::fused_forward::<Gf8Aes>(q0_tail, q1_tail, left);
+    scalar::fused_forward::<Gf8Aes>(q2_tail, q3_tail, right);
+}
+
+/// Two-stage four-quarter inverse codelet over AES GF(2^8) rows: the child
+/// butterflies run first, then the node's butterfly across quarters.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub(super) fn gf8_aes_four_quarter_inverse_gfni(
+    _token: archmage::X64V3GfniCryptoToken,
+    rows: &mut [u8],
+    parent: Elem<Gf8Aes>,
+    left: Elem<Gf8Aes>,
+    right: Elem<Gf8Aes>,
+) {
+    debug_assert_eq!(rows.len() % 4, 0, "four-quarter rows must split evenly");
+    let quarter = rows.len() / 4;
+    let (q0, rest) = rows.split_at_mut(quarter);
+    let (q1, rest) = rest.split_at_mut(quarter);
+    let (q2, q3) = rest.split_at_mut(quarter);
+    let parent_scaled = _mm256_set1_epi8(parent.to_raw().cast_signed());
+    let left_scaled = _mm256_set1_epi8(left.to_raw().cast_signed());
+    let right_scaled = _mm256_set1_epi8(right.to_raw().cast_signed());
+    let (q0_lanes, q0_tail) = q0.as_chunks_mut::<32>();
+    let (q1_lanes, q1_tail) = q1.as_chunks_mut::<32>();
+    let (q2_lanes, q2_tail) = q2.as_chunks_mut::<32>();
+    let (q3_lanes, q3_tail) = q3.as_chunks_mut::<32>();
+    for (((q0_lane, q1_lane), q2_lane), q3_lane) in q0_lanes
+        .iter_mut()
+        .zip(q1_lanes.iter_mut())
+        .zip(q2_lanes.iter_mut())
+        .zip(q3_lanes.iter_mut())
+    {
+        let mut low_low = _mm256_loadu_si256(&*q0_lane);
+        let mut low_high = _mm256_loadu_si256(&*q1_lane);
+        let mut high_low = _mm256_loadu_si256(&*q2_lane);
+        let mut high_high = _mm256_loadu_si256(&*q3_lane);
+        pair_inverse(&mut low_low, &mut low_high, left, left_scaled);
+        pair_inverse(&mut high_low, &mut high_high, right, right_scaled);
+        pair_inverse(&mut low_low, &mut high_low, parent, parent_scaled);
+        pair_inverse(&mut low_high, &mut high_high, parent, parent_scaled);
+        _mm256_storeu_si256(q0_lane, low_low);
+        _mm256_storeu_si256(q1_lane, low_high);
+        _mm256_storeu_si256(q2_lane, high_low);
+        _mm256_storeu_si256(q3_lane, high_high);
+    }
+    scalar::fused_inverse::<Gf8Aes>(q0_tail, q1_tail, left);
+    scalar::fused_inverse::<Gf8Aes>(q2_tail, q3_tail, right);
+    scalar::fused_inverse::<Gf8Aes>(q0_tail, q2_tail, parent);
+    scalar::fused_inverse::<Gf8Aes>(q1_tail, q3_tail, parent);
+}
+
 /// Fused inverse butterfly over 32-byte GFNI lanes, `Rijndael16`
 /// coefficients.
 #[allow(clippy::used_underscore_binding)]

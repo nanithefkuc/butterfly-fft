@@ -9,6 +9,8 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Wide AES-field additive transforms keep adjacent butterfly stages in
+  registers on the GFNI backend ([#23](https://github.com/nanithefkuc/butterfly-fft/issues/23)).
 - Wide NTT rows share packed additions and subtractions across row runs
   without expanding twiddles ([#23](https://github.com/nanithefkuc/butterfly-fft/issues/23)).
 

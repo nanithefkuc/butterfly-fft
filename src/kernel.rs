@@ -229,6 +229,36 @@ pub(crate) trait ButterflyBackend<F: BinaryField + FieldBuffer> {
     fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>);
     /// `high' = high ⊕ low`, `low' = low ⊕ c·high'` for nonzero `c`.
     fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>);
+
+    /// Whether this backend implements the two-stage four-quarter codelet
+    /// for `F`. The walker consults this once per node to choose between
+    /// the fused route and the per-butterfly route, so the answer must not
+    /// depend on buffer contents.
+    fn has_four_quarter() -> bool {
+        false
+    }
+
+    /// Two-stage four-quarter codelet for the full byte walk: applies the
+    /// node butterfly — pairing `q0` with `q2` and `q1` with `q3` across the
+    /// four quarters of `rows` — then the child butterflies with the left
+    /// and right factors, keeping the quarters in registers between the
+    /// stages.
+    ///
+    /// `rows` spans the node's whole subtree and `factors` the shared factor
+    /// table. Called only when [`ButterflyBackend::has_four_quarter`] is
+    /// true, so the default is unreachable; callers guarantee
+    /// `rows.len() % 4 == 0` and a factor table covering `node * 2 + 1`.
+    fn forward_four_quarter(rows: &mut [u8], factors: &[Elem<F>], node: usize) {
+        let _ = (rows, factors, node);
+        unreachable!("four-quarter codelet reached on a backend without one");
+    }
+
+    /// Inverse counterpart of [`ButterflyBackend::forward_four_quarter`]:
+    /// the child butterflies run before the node's butterfly.
+    fn inverse_four_quarter(rows: &mut [u8], factors: &[Elem<F>], node: usize) {
+        let _ = (rows, factors, node);
+        unreachable!("four-quarter codelet reached on a backend without one");
+    }
 }
 
 pub(crate) struct ScalarBackend<F>(PhantomData<fn() -> F>);
@@ -258,6 +288,29 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for GfniBackend<F> {
     #[inline]
     fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
         x86::fused_inverse_gfni(v3_gfni_crypto_token(), low, high, coefficient);
+    }
+
+    #[inline]
+    fn has_four_quarter() -> bool {
+        is_aes8::<F>()
+    }
+
+    #[inline]
+    fn forward_four_quarter(rows: &mut [u8], factors: &[Elem<F>], node: usize) {
+        x86::four_quarter_forward_gfni(
+            v3_gfni_crypto_token(),
+            rows,
+            [factors[node], factors[node * 2], factors[node * 2 + 1]],
+        );
+    }
+
+    #[inline]
+    fn inverse_four_quarter(rows: &mut [u8], factors: &[Elem<F>], node: usize) {
+        x86::four_quarter_inverse_gfni(
+            v3_gfni_crypto_token(),
+            rows,
+            [factors[node], factors[node * 2], factors[node * 2 + 1]],
+        );
     }
 }
 
@@ -895,5 +948,163 @@ mod tests {
         }
         assert!(is_rijndael16::<Gf16>());
         assert!(!is_rijndael16::<Gf8Aes>());
+    }
+
+    // -- Two-stage four-quarter codelet -----------------------------------
+
+    /// Scalar two-layer oracle: the node butterfly paired across quarters,
+    /// then the child butterflies within halves.
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn forward_two_layer_oracle<F: BinaryField + FieldBuffer>(
+        rows: &mut [u8],
+        parent: Elem<F>,
+        left: Elem<F>,
+        right: Elem<F>,
+    ) {
+        let quarter = rows.len() / 4;
+        let (q0, rest) = rows.split_at_mut(quarter);
+        let (q1, rest) = rest.split_at_mut(quarter);
+        let (q2, q3) = rest.split_at_mut(quarter);
+        scalar::fused_forward::<F>(q0, q2, parent);
+        scalar::fused_forward::<F>(q1, q3, parent);
+        scalar::fused_forward::<F>(q0, q1, left);
+        scalar::fused_forward::<F>(q2, q3, right);
+    }
+
+    /// Scalar two-layer inverse oracle: children first, then the node's
+    /// butterfly across quarters.
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn inverse_two_layer_oracle<F: BinaryField + FieldBuffer>(
+        rows: &mut [u8],
+        parent: Elem<F>,
+        left: Elem<F>,
+        right: Elem<F>,
+    ) {
+        let quarter = rows.len() / 4;
+        let (q0, rest) = rows.split_at_mut(quarter);
+        let (q1, rest) = rest.split_at_mut(quarter);
+        let (q2, q3) = rest.split_at_mut(quarter);
+        scalar::fused_inverse::<F>(q0, q1, left);
+        scalar::fused_inverse::<F>(q2, q3, right);
+        scalar::fused_inverse::<F>(q0, q2, parent);
+        scalar::fused_inverse::<F>(q1, q3, parent);
+    }
+
+    /// Quarter byte lengths straddling the 32-byte lane boundary and the
+    /// 256-byte fusion floor.
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn codelet_quarter_lengths() -> Vec<usize> {
+        [31usize, 32, 33, 63, 64, 65, 96, 255, 256, 257, 511, 512].to_vec()
+    }
+
+    /// Factor triples (parent, left, right) covering zero, one, and
+    /// nontrivial coefficients in every position, plus all-trivial triples.
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn codelet_factor_triples() -> Vec<[u64; 3]> {
+        [
+            [0x53, 0x2f, 0xff],
+            [0x00, 0x53, 0x2f],
+            [0x01, 0x53, 0x2f],
+            [0x53, 0x00, 0x2f],
+            [0x53, 0x01, 0x2f],
+            [0x53, 0x2f, 0x00],
+            [0x53, 0x2f, 0x01],
+            [0x00, 0x01, 0x53],
+            [0x01, 0x00, 0x2f],
+            [0x00, 0x00, 0x00],
+            [0x01, 0x01, 0x01],
+        ]
+        .to_vec()
+    }
+
+    /// Run one codelet case on a guarded buffer whose body starts at
+    /// `offset`, comparing both directions against the scalar two-layer
+    /// oracle and asserting the guards survive.
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn check_four_quarter_case(
+        parent: Elem<Gf8Aes>,
+        left: Elem<Gf8Aes>,
+        right: Elem<Gf8Aes>,
+        quarter: usize,
+        offset: usize,
+    ) {
+        let len = quarter * 4;
+        let mut guarded = ::alloc::vec![0u8; offset * 2 + len];
+        guarded[..offset].fill(0x5c);
+        guarded[offset + len..].fill(0x9d);
+        // Four distinct varying patterns, one per quarter, so a pairing
+        // mistake cannot hide behind identical quarter contents.
+        let mut body = pattern(0x71, quarter);
+        body.extend_from_slice(&pattern(0x3d, quarter));
+        body.extend_from_slice(&pattern(0xc2, quarter));
+        body.extend_from_slice(&pattern(0x97, quarter));
+        let factors = [Elem::<Gf8Aes>::ZERO, parent, left, right];
+
+        guarded[offset..offset + len].copy_from_slice(&body);
+        let mut expected = body.clone();
+        forward_two_layer_oracle::<Gf8Aes>(&mut expected, parent, left, right);
+        GfniBackend::<Gf8Aes>::forward_four_quarter(
+            &mut guarded[offset..offset + len],
+            &factors,
+            1,
+        );
+        assert_eq!(
+            &guarded[offset..offset + len],
+            &expected[..],
+            "forward codelet diverged at quarter {quarter} offset {offset}"
+        );
+        assert!(
+            guarded[..offset].iter().all(|&byte| byte == 0x5c),
+            "forward codelet wrote before the rows at quarter {quarter} offset {offset}"
+        );
+        assert!(
+            guarded[offset + len..].iter().all(|&byte| byte == 0x9d),
+            "forward codelet wrote past the rows at quarter {quarter} offset {offset}"
+        );
+
+        guarded[offset..offset + len].copy_from_slice(&body);
+        let mut expected = body;
+        inverse_two_layer_oracle::<Gf8Aes>(&mut expected, parent, left, right);
+        GfniBackend::<Gf8Aes>::inverse_four_quarter(
+            &mut guarded[offset..offset + len],
+            &factors,
+            1,
+        );
+        assert_eq!(
+            &guarded[offset..offset + len],
+            &expected[..],
+            "inverse codelet diverged at quarter {quarter} offset {offset}"
+        );
+        assert!(
+            guarded[..offset].iter().all(|&byte| byte == 0x5c),
+            "inverse codelet wrote before the rows at quarter {quarter} offset {offset}"
+        );
+        assert!(
+            guarded[offset + len..].iter().all(|&byte| byte == 0x9d),
+            "inverse codelet wrote past the rows at quarter {quarter} offset {offset}"
+        );
+    }
+
+    /// The AES codelet must equal the scalar two-layer oracle in both
+    /// directions, for trivial and nontrivial factors, at lengths straddling
+    /// the lane and fusion boundaries, aligned and misaligned.
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[test]
+    fn four_quarter_codelet_matches_two_layer_oracle() {
+        if !direct_kernel_available::<Gf8Aes>(
+            Backend::V3GfniCrypto,
+            X86_TOKENS.v3_gfni_crypto.is_some(),
+        ) {
+            return;
+        }
+        for triple in codelet_factor_triples() {
+            let coefficients = raw_coefficients::<Gf8Aes>(&triple);
+            let (parent, left, right) = (coefficients[0], coefficients[1], coefficients[2]);
+            for quarter in codelet_quarter_lengths() {
+                check_four_quarter_case(parent, left, right, quarter, 0);
+                check_four_quarter_case(parent, left, right, quarter, 13);
+                check_four_quarter_case(parent, left, right, quarter, 1);
+            }
+        }
     }
 }

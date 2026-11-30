@@ -98,6 +98,11 @@ pub(super) fn derivative_into_bytes_overwrite_node<F: BinaryField + FieldBuffer>
 /// butterflies all touch one cache-resident block.
 const BASE_DIMENSION: usize = 3;
 
+/// Minimum quarter span for fusing a node's butterflies with its children.
+///
+/// The paired AFFT measurements in `BENCHMARKS.md` record the fusion floor.
+const CODELET_MIN_QUARTER_BYTES: usize = 256;
+
 /// Fused base case, forward order: the node's butterfly first, then both
 /// child subtrees depth-first. All butterflies stay within one small row
 /// block, so per-call kernel setup amortizes over the subtree instead of
@@ -199,6 +204,26 @@ pub(super) fn forward_bytes_node<F: BinaryField + FieldBuffer, B: ButterflyBacke
     node: usize,
     dimension: usize,
 ) {
+    // The four-quarter codelet covers this node and its two children in one
+    // register-resident pass when the quarters are large enough; forward
+    // order runs it before the remaining depth recurses onto the four
+    // grandchildren.
+    if dimension >= 2 && rows.len() / 4 >= CODELET_MIN_QUARTER_BYTES && B::has_four_quarter() {
+        B::forward_four_quarter(rows, factors, node);
+        if dimension > 2 {
+            let quarter_bytes = rows.len() / 4;
+            for index in 0..4 {
+                let start = index * quarter_bytes;
+                forward_bytes_node::<F, B>(
+                    &mut rows[start..start + quarter_bytes],
+                    factors,
+                    node * 4 + index,
+                    dimension - 2,
+                );
+            }
+        }
+        return;
+    }
     if dimension <= BASE_DIMENSION {
         forward_bytes_base::<F, B>(rows, factors, node, dimension);
         return;
@@ -217,6 +242,24 @@ pub(super) fn inverse_bytes_node<F: BinaryField + FieldBuffer, B: ButterflyBacke
     node: usize,
     dimension: usize,
 ) {
+    // Inverse order: the deeper levels finish first, then the codelet runs
+    // the child butterflies and finally the node's.
+    if dimension >= 2 && rows.len() / 4 >= CODELET_MIN_QUARTER_BYTES && B::has_four_quarter() {
+        if dimension > 2 {
+            let quarter_bytes = rows.len() / 4;
+            for index in 0..4 {
+                let start = index * quarter_bytes;
+                inverse_bytes_node::<F, B>(
+                    &mut rows[start..start + quarter_bytes],
+                    factors,
+                    node * 4 + index,
+                    dimension - 2,
+                );
+            }
+        }
+        B::inverse_four_quarter(rows, factors, node);
+        return;
+    }
     if dimension <= BASE_DIMENSION {
         inverse_bytes_base::<F, B>(rows, factors, node, dimension);
         return;

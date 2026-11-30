@@ -527,4 +527,37 @@ pub(super) fn fused_inverse_ssse3<F: BinaryField + FieldBuffer>(
     }
 }
 
+/// GFNI two-stage four-quarter forward codelet for AES field byte rows.
+///
+/// The caller proves field eligibility through
+/// [`crate::kernel::ButterflyBackend::has_four_quarter`]; `coefficients`
+/// carries the parent, left, and right factors in that order.
+pub(super) fn four_quarter_forward_gfni<F: BinaryField + FieldBuffer>(
+    token: archmage::X64V3GfniCryptoToken,
+    rows: &mut [u8],
+    coefficients: [Elem<F>; 3],
+) {
+    let [parent, left, right] = coefficients.map(|coefficient| {
+        let mut byte = [0u8; 1];
+        F::encode(&mut byte, coefficient);
+        <Gf8Aes as FieldBuffer>::decode(&byte)
+    });
+    gfni::gf8_aes_four_quarter_forward_gfni(token, rows, parent, left, right);
+}
+
+/// GFNI two-stage four-quarter inverse codelet for AES field byte rows: the
+/// child butterflies run before the node's.
+pub(super) fn four_quarter_inverse_gfni<F: BinaryField + FieldBuffer>(
+    token: archmage::X64V3GfniCryptoToken,
+    rows: &mut [u8],
+    coefficients: [Elem<F>; 3],
+) {
+    let [parent, left, right] = coefficients.map(|coefficient| {
+        let mut byte = [0u8; 1];
+        F::encode(&mut byte, coefficient);
+        <Gf8Aes as FieldBuffer>::decode(&byte)
+    });
+    gfni::gf8_aes_four_quarter_inverse_gfni(token, rows, parent, left, right);
+}
+
 mod gfni;
