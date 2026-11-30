@@ -7,6 +7,11 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Wide NTT rows share packed additions and subtractions across row runs
+  without expanding twiddles ([#23](https://github.com/nanithefkuc/butterfly-fft/issues/23)).
+
 ## [2.0.0] - 2026-11-30
 
 ### Added

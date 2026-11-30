@@ -34,13 +34,29 @@ retained as `-` so future measurements slot into the same layout.
 | Dependencies | `fgf` 4.1.0, `simdispatch` 0.2.0, `archmage` 0.9.29 |
 | Build | Self suite `--all-features`; competitor harness `benchmarks/afft` with `butterfly-fft/simd512,internals` and `fgf/std` |
 | Execution | `SCHED_IDLE` (`chrt -i 0`) pinned to isolated CPU 3 (`taskset -c 3`); `RAYON_NUM_THREADS=1` |
-| Sampling | Every cell is the Criterion median of one pinned run. Self NTT uses 20 samples, 1 s warm-up, 2 s measurement; competitor groups use 20 samples, 1 s warm-up, and 3 s measurement. |
+| Sampling | Release rows use the Criterion median of one pinned run. Self NTT uses 20 samples, 1 s warm-up, 2 s measurement; competitor groups use 20 samples, 1 s warm-up, and 3 s measurement. |
 | Competitor protocol | Arms run in registration order within each harness process. Each arm is validated against its own output contract before timing. |
 | Setup | Plans, scratch, input generation, and native pointer tables are built outside timed regions. Inputs are deterministic and buffers are warm. |
 
 The additive harness excludes destruction of owned input buffers and native
-row-pointer tables from the timed region. The released measurements below
-predate that harness correction.
+row-pointer tables from the timed region. The released additive measurements
+predate that correction.
+
+**Wide-row pairs.** Rows tagged `A` and `B` use the same host, compiler,
+dependency pins, and harness for each transform family. `A` uses the transform
+source at `40ccbf4`; `B` uses the transform source accompanying the comparison
+rows. Both additive arms apply the harness correction at `136a336`. Isolated
+CPU and scheduling settings match the hosts table. Standalone Criterion
+processes run in `ABBAAB` order with `--quick`. Each cell uses the median of
+the three per-process Criterion time medians converted to throughput.
+The unchanged comparator arms and narrow rows run with each build.
+See [#23](https://github.com/nanithefkuc/butterfly-fft/issues/23).
+
+| Paired NTT setting | Value |
+| --- | --- |
+| Packed row threshold | 128 bytes |
+| Product region cap | 64 KiB for both packed and lane-tiled runs |
+| FastECC control throughput (B/A) | 0.950–1.016 |
 
 ## Number format
 
@@ -74,3 +90,20 @@ chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" env BUTTERFLY_FFT_BENCH_MAX_BYTES=671088
     cargo bench --bench raw_afft -- "^(gf16/(full_forward|full_inverse|derivative|derivative_plus_identity)/|gf8/(full_forward|full_inverse)/)"
 chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" cargo bench --bench ntt_competitor
 ```
+
+For the paired rows, build `raw_afft` and `ntt_competitor` with
+`cargo bench --locked --bench <name> --no-run` from `benchmarks/afft` in each
+tree. Run each resulting executable directly so compilation does not fall in
+the run order:
+
+```sh
+export FEC_GOLDEN_CORE=3 RAYON_NUM_THREADS=1
+export BUTTERFLY_FFT_BENCH_MAX_BYTES=67108864
+unset SIMD_BACKEND
+chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" \
+    "$bench_executable" --bench --quick --noplot "$case_filter"
+```
+
+Give each process a separate `CARGO_TARGET_DIR` and read `median.point_estimate`
+from its Criterion `new/estimates.json` results. Filter by transform family,
+direction, and the geometries listed in the paired rows.

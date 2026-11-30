@@ -8,30 +8,31 @@ use fgf::{Backend, Elem, Field, FieldBuffer, FieldElem, HasGenerator};
 use crate::error::InvalidRootError;
 use crate::transform::MAX_LOG_SIZE as TABLE_LOG_CAP;
 
-/// Row-length boundary between batched and packed execution for fields with
-/// vector elementwise kernels. Shorter rows use lane-tiled twiddles; wider
-/// rows use broadcast per-pair multiplies.
+/// Row-length boundary selecting the lane-tiled batched schedule below and
+/// the packed schedule at or above. Forced packed execution at shorter rows
+/// keeps the per-pair control path.
 const BATCHED_ROW_MAX: usize = 128;
 
-/// Region bytes — lane-tiled twiddles and their product with the high
-/// rows — that one batch of the batched schedule may occupy; a wider
-/// single row is a batch on its own.
+/// Region bytes — twiddles and row products — that one batch of the
+/// batched or packed run schedule may occupy; a wider single row is a batch
+/// on its own. Both run schedules bound their regions by this value; the
+/// `BENCHMARKS.md` Method table records the measurement protocol.
 const BATCH_BYTES: usize = 64 * 1024;
 
 /// Reusable row temporary for [`NttPlan::forward_bytes_scratch`] and
 /// [`NttPlan::inverse_bytes_scratch`].
 ///
-/// Holds one row and two batch-region buffers: lane-tiled twiddles and
-/// their product with the high rows. Each region covers the widest batch
-/// for this plan at any row length up to the built capacity and never
-/// exceeds `max(BATCH_BYTES, row_len)` bytes. Execution rejects a different
-/// element width, a longer row, or insufficient batch storage.
+/// Holds one row and two batch-region buffers: lane-tiled twiddles for the
+/// batched schedule, and the row product shared by the batched and packed
+/// run schedules. Each region covers the widest batch for this plan at any
+/// row length up to the built capacity and never exceeds
+/// `max(BATCH_BYTES, row_len)` bytes. Execution rejects a different element
+/// width, a longer row, or insufficient batch storage.
 #[derive(Clone, Debug)]
 pub struct NttScratch {
     /// One row of butterfly temporaries, `row_len` bytes.
     row: Vec<u8>,
-    /// Region product `twiddle ⊙ high` over one batch of the batched
-    /// schedule.
+    /// Row product over one batch of the batched or packed run schedule.
     batch_temp: Vec<u8>,
     /// Lane-tiled twiddles over one batch of the batched schedule.
     batch_twiddles: Vec<u8>,
@@ -175,9 +176,9 @@ fn validate_scratch<F: FieldBuffer>(
         "{operation}: scratch too small: need {row_len} row bytes, have {}",
         scratch.row_len
     );
-    // The batched schedule's region buffers must cover this plan's
-    // widest batch: scratch reused from a smaller plan passes the row
-    // check above but cannot hold the run.
+    // The run schedules' region buffers must cover this plan's widest
+    // batch: scratch reused from a smaller plan passes the row check above
+    // but cannot hold the run.
     let needed = batch_rows(row_len, batch_half)
         .checked_mul(row_len)
         .unwrap_or_else(|| panic!("{operation}: scratch batch length overflowed"));
@@ -305,8 +306,8 @@ impl<F: FieldBuffer> NttPlan<F> {
         self.root
     }
 
-    /// Allocate the row temporary and batched-schedule region buffers for
-    /// rows of `row_len` bytes.
+    /// Allocate the row temporary and run-schedule region buffers for rows
+    /// of `row_len` bytes.
     ///
     /// Reusable over a field of the same element width at any row length
     /// up to `row_len`. Execution rejects insufficient batch storage when
@@ -387,8 +388,10 @@ impl<F: FieldBuffer> NttPlan<F> {
         self.permute(rows, row_len);
         // The schedule is a pure function of the row geometry and the
         // resolved backend. Scalar backends run the fused register form at
-        // every row width. Vector backends run batched region passes below
-        // `BATCHED_ROW_MAX` and per-pair packed ops at or above it.
+        // every row width. Vector backends run the lane-tiled batched
+        // schedule below `BATCHED_ROW_MAX` and the packed schedule at or
+        // above it; packed wide rows use the row-run form over the same
+        // batch regions.
         if fgf::backend_for::<F>() == Backend::Scalar {
             self.butterflies_fused(rows, row_len, twiddles);
         } else if row_len < BATCHED_ROW_MAX {
@@ -423,9 +426,14 @@ impl<F: FieldBuffer> NttPlan<F> {
         }
     }
 
-    /// The packed op-call butterfly form: one whole-row prepared multiply
-    /// into scratch, one row copy, and packed add and subtract per pair.
-    /// Also exposed as a tuning control through the internals facade.
+    /// The packed op-call butterfly form. The narrow forced-packed branch
+    /// preserves the per-pair control: one prepared multiply, one row copy,
+    /// and packed add and subtract per pair through `scratch.row`. At or
+    /// above [`BATCHED_ROW_MAX`] with a multi-row batch, each half splits
+    /// into row runs with [`batch_rows`]; a run fills its slice of
+    /// `scratch.batch_temp` with one broadcast multiply per high row, then
+    /// copies, adds, and subtracts the whole run. Also exposed as a tuning
+    /// control through the internals facade.
     fn butterflies_packed(
         &self,
         rows: &mut [u8],
@@ -433,40 +441,45 @@ impl<F: FieldBuffer> NttPlan<F> {
         twiddles: &[Coeff<F>],
         scratch: &mut NttScratch,
     ) {
-        let temp = &mut scratch.row[..row_len];
         for (stage, &base) in self.stage_offsets.iter().enumerate() {
             let half = 1usize << stage;
-            let half_bytes = half * row_len;
-            for block in rows.chunks_exact_mut(half_bytes * 2) {
-                let (lows, highs) = block.split_at_mut(half_bytes);
-                let pairs = lows
-                    .chunks_exact_mut(row_len)
-                    .zip(highs.chunks_exact_mut(row_len));
-                for (offset, (low, high)) in pairs.enumerate() {
-                    let twiddle = &twiddles[base + offset];
-                    ops::mul_into_with(&mut *temp, twiddle, high);
-                    high.copy_from_slice(low);
-                    ops::sub_assign::<F>(high, temp);
-                    ops::add_assign::<F>(low, temp);
-                }
+            let stage_twiddles = &twiddles[base..base + half];
+            let run_rows = batch_rows(row_len, half);
+            // Narrow forced-packed calls and single-row batches keep the
+            // per-pair control path and its row temporary.
+            if row_len < BATCHED_ROW_MAX || run_rows == 1 {
+                butterfly_stage_packed::<F>(
+                    rows,
+                    row_len,
+                    half,
+                    stage_twiddles,
+                    &mut scratch.row[..row_len],
+                );
+            } else {
+                butterfly_stage_packed_runs::<F>(
+                    rows,
+                    row_len,
+                    half,
+                    run_rows,
+                    stage_twiddles,
+                    &mut scratch.batch_temp,
+                );
             }
         }
     }
 
     /// The batched region-pass schedule: the same stages, pairs, and
-    /// twiddles as [`NttPlan::butterflies_packed`], with the four packed
-    /// operations applied to whole runs of pairs instead of one pair at a
-    /// time. Runs never cross a block: the low and high regions of one
-    /// block are contiguous, those of consecutive blocks are not. Stages
-    /// whose block half is narrower than [`batched_region_min_bytes`] run
-    /// the in-register fused butterfly instead of per-pair op calls; the
-    /// rest tile each run's twiddles across
-    /// their lanes in [`NttScratch::batch_twiddles`], form the product
-    /// with the high rows in [`NttScratch::batch_temp`] — written fully
-    /// before the subtract and add passes read it — and bound both regions
-    /// by [`BATCH_BYTES`]. Geometry is established by
-    /// [`NttPlan::validate`], and the batch regions by
-    /// [`NttPlan::forward_batched`].
+    /// twiddles as [`NttPlan::butterflies_packed`]. Stages whose block half
+    /// reaches [`batched_region_min_bytes`] tile a row run's twiddles
+    /// across its lanes in `batch_twiddles`, form the run product in
+    /// `batch_temp` — written fully before the subtract and add passes read
+    /// it — and apply the packed copy, subtract, and add to the whole run;
+    /// narrower stages run the in-register fused butterfly. Runs never
+    /// cross a block: the low and high regions of one block are contiguous,
+    /// those of consecutive blocks are not. Both this schedule and the wide
+    /// packed row-run schedule bound their regions by [`BATCH_BYTES`].
+    /// Geometry is established by [`NttPlan::validate`], and the batch
+    /// regions by [`NttPlan::forward_batched`].
     // `as_chunks_mut::<F::BYTES>()` would need a const generic argument
     // depending on `F`, which stable Rust does not accept.
     #[allow(clippy::chunks_exact_to_as_chunks)]
@@ -599,9 +612,9 @@ fn stage_offsets(log_size: usize, operation: &str) -> Vec<usize> {
     offsets
 }
 
-/// Rows per batch of the batched schedule: the largest power of two that
-/// divides `half` and keeps one batch's regions within [`BATCH_BYTES`],
-/// or one row when a row alone exceeds the cap.
+/// Rows per batch shared by the batched and packed run schedules: the
+/// largest power of two that divides `half` and keeps one batch's regions
+/// within [`BATCH_BYTES`], or one row when a row alone exceeds the cap.
 fn batch_rows(row_len: usize, half: usize) -> usize {
     let cap = (BATCH_BYTES / row_len).max(1);
     half.min(1 << cap.ilog2())
@@ -641,6 +654,71 @@ fn butterfly_stage_fused<F: FieldBuffer>(
                 F::encode(&mut low[at..at + F::BYTES], u.add(w));
                 F::encode(&mut high[at..at + F::BYTES], u.sub(w));
             }
+        }
+    }
+}
+
+/// One packed stage with one multiply, copy, add, and subtract per pair.
+///
+/// `rows` holds blocks of `half` low rows followed by `half` high rows,
+/// each row `row_len` bytes; `stage_twiddles` holds one twiddle per pair.
+/// `temp` is a row-length workspace. Every butterfly multiplies the high
+/// row into `temp`, copies the low row over the high row, then accumulates
+/// the addition into the low row and the subtraction into the high row.
+fn butterfly_stage_packed<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    half: usize,
+    stage_twiddles: &[Coeff<F>],
+    temp: &mut [u8],
+) {
+    let half_bytes = half * row_len;
+    for block in rows.chunks_exact_mut(half_bytes * 2) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        let pairs = lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len));
+        for (offset, (low, high)) in pairs.enumerate() {
+            ops::mul_into_with(&mut *temp, &stage_twiddles[offset], high);
+            high.copy_from_slice(low);
+            ops::add_assign::<F>(low, temp);
+            ops::sub_assign::<F>(high, temp);
+        }
+    }
+}
+
+/// One packed stage over row runs.
+///
+/// `rows` holds the same blocks as [`butterfly_stage_packed`]; `run_rows`
+/// divides `half`, and `batch_temp` holds at least `run_rows * row_len`
+/// bytes. A run fills its slice of `batch_temp` with one broadcast multiply
+/// per high row, then copies the low run over the high run, adds the
+/// product into the low run, and subtracts it from the high run.
+fn butterfly_stage_packed_runs<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    half: usize,
+    run_rows: usize,
+    stage_twiddles: &[Coeff<F>],
+    batch_temp: &mut [u8],
+) {
+    let half_bytes = half * row_len;
+    let run_bytes = run_rows * row_len;
+    let temp = &mut batch_temp[..run_bytes];
+    for block in rows.chunks_exact_mut(half_bytes * 2) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        let runs = lows
+            .chunks_exact_mut(run_bytes)
+            .zip(highs.chunks_exact_mut(run_bytes));
+        for (run, (low_run, high_run)) in runs.enumerate() {
+            for (r, high_row) in high_run.chunks_exact_mut(row_len).enumerate() {
+                let at = r * row_len;
+                let twiddle = &stage_twiddles[run * run_rows + r];
+                ops::mul_into_with(&mut temp[at..at + row_len], twiddle, high_row);
+            }
+            high_run.copy_from_slice(low_run);
+            ops::add_assign::<F>(low_run, temp);
+            ops::sub_assign::<F>(high_run, temp);
         }
     }
 }
@@ -909,6 +987,59 @@ mod tests {
         for &(size, lanes) in batch_split_geometries() {
             check_batched_agrees_with_fused::<Goldilocks>(size, lanes, 0x8bad_f00d);
             check_batched_agrees_with_fused::<QuadMersenne31>(size, lanes, 0xfeed_face);
+        }
+    }
+
+    /// Wide packed blocks split into several row runs per stage; the run
+    /// pass must match the fused schedule byte for byte, including a
+    /// seventeen-lane row that leaves a partial vector tail.
+    fn packed_batch_split_geometries() -> &'static [(usize, usize)] {
+        if cfg!(miri) {
+            &[]
+        } else {
+            &[(8192, 16), (8192, 24), (1024, 17)]
+        }
+    }
+
+    #[test]
+    fn packed_agrees_with_fused_across_batch_splits() {
+        for &(size, lanes) in packed_batch_split_geometries() {
+            check_schedules_agree::<Goldilocks>(size, lanes, 0xc2b2_ae35);
+            check_schedules_agree::<QuadMersenne31>(size, lanes, 0x27d4_eb2f);
+        }
+    }
+
+    /// The packed run schedule must also invert exactly: the forward pass,
+    /// followed by the packed schedule over the inverse table and the
+    /// inverse scale, restores canonical input bytes.
+    fn check_packed_roundtrip<F: FieldBuffer + HasGenerator>(size: usize, lanes: usize, seed: u64) {
+        let row_len = lanes * F::BYTES;
+        let plan = NttPlan::<F>::new(size);
+        let mut rng = Rng(seed);
+        let mut original = vec![0u8; size * row_len];
+        rng.bytes(&mut original);
+        ops::canonicalize_assign::<F>(&mut original);
+        let mut rows = original.clone();
+        let mut scratch = plan.scratch(row_len);
+
+        plan.forward_packed(&mut rows, row_len, &mut scratch);
+        ops::canonicalize_assign::<F>(&mut rows);
+        plan.permute(&mut rows, row_len);
+        plan.butterflies_packed(&mut rows, row_len, &plan.inverse_twiddles, &mut scratch);
+        ops::mul_assign_with(&mut rows, &plan.inverse_scale);
+        assert_eq!(
+            rows,
+            original,
+            "{} size {size} lanes {lanes}: packed round trip is not exact",
+            F::NAME
+        );
+    }
+
+    #[test]
+    fn packed_roundtrip_is_exact_across_batch_splits() {
+        for &(size, lanes) in packed_batch_split_geometries() {
+            check_packed_roundtrip::<Goldilocks>(size, lanes, 0x1656_67b1);
+            check_packed_roundtrip::<QuadMersenne31>(size, lanes, 0x3c6e_f373);
         }
     }
 
