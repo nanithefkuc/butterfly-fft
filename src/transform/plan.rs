@@ -2483,6 +2483,8 @@ mod tests {
     type Gf4 = FiniteField<2, 4, Polynomial<0x13>>;
 
     /// OR the padding bits above `F::DEGREE` into every lane.
+    // Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn dirty_padded<F: FieldBuffer>(canonical: &[u8]) -> Vec<u8> {
         assert!(F::DEGREE < F::STORAGE_BITS);
         let mask = ((1u64 << (F::STORAGE_BITS - F::DEGREE)) - 1) << F::DEGREE;
@@ -2495,6 +2497,8 @@ mod tests {
         dirty
     }
 
+    // Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn packed_lanes<F: FieldBuffer>(values: &[Elem<F>], lanes: usize) -> Vec<u8> {
         let row_len = lanes * F::BYTES;
         let mut rows = vec![0u8; values.len() * row_len];

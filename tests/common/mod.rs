@@ -107,6 +107,8 @@ pub fn direct_dft<F: FieldBuffer>(input: &[Elem<F>], root: Elem<F>) -> Vec<Elem<
 
 /// Pack values little-endian, one lane per element.
 #[allow(dead_code)]
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 pub fn pack<F: FieldBuffer>(values: &[Elem<F>]) -> Vec<u8> {
     let mut bytes = vec![0u8; values.len() * F::BYTES];
     for (slot, &value) in bytes.chunks_exact_mut(F::BYTES).zip(values) {
@@ -117,6 +119,8 @@ pub fn pack<F: FieldBuffer>(values: &[Elem<F>]) -> Vec<u8> {
 
 /// Unpack little-endian lanes into field elements.
 #[allow(dead_code)]
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 pub fn unpack<F: FieldBuffer>(bytes: &[u8]) -> Vec<Elem<F>> {
     bytes.chunks_exact(F::BYTES).map(F::decode).collect()
 }

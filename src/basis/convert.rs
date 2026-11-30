@@ -884,6 +884,8 @@ mod tests {
 
     #[test]
     fn evaluate_bytes_scratch_canonicalizes_padded_lanes() {
+        // Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+        #[allow(clippy::chunks_exact_to_as_chunks)]
         fn check<F: BinaryField + FieldBuffer>(state: &mut u64) {
             let size = 8;
             let lanes = 3;

@@ -47,6 +47,8 @@ impl Rng {
     }
 }
 
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn pack<F: FieldBuffer>(values: &[Elem<F>]) -> Vec<u8> {
     let mut bytes = vec![0u8; values.len() * F::BYTES];
     for (slot, &value) in bytes.chunks_exact_mut(F::BYTES).zip(values) {
@@ -55,6 +57,8 @@ fn pack<F: FieldBuffer>(values: &[Elem<F>]) -> Vec<u8> {
     bytes
 }
 
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn unpack<F: FieldBuffer>(bytes: &[u8]) -> Vec<Elem<F>> {
     bytes.chunks_exact(F::BYTES).map(F::decode).collect()
 }

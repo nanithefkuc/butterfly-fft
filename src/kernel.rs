@@ -569,6 +569,8 @@ mod tests {
 
     /// Forward then inverse restores every lane's field value, compared as
     /// decoded elements so the check does not depend on byte canonization.
+    // Stable Rust cannot use `F::BYTES` as the array length for `as_chunks`.
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn roundtrip_matches_values<F: BinaryField + FieldBuffer>(
         low: &[u8],
         high: &[u8],

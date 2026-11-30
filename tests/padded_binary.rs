@@ -59,6 +59,8 @@ impl Rng {
 }
 
 /// Pack each value into `lanes` canonical little-endian lanes of one row.
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn canonical_rows<F: FieldBuffer>(values: &[Elem<F>], lanes: usize) -> Vec<u8> {
     let row_len = lanes * F::BYTES;
     let mut rows = vec![0u8; values.len() * row_len];
@@ -71,6 +73,8 @@ fn canonical_rows<F: FieldBuffer>(values: &[Elem<F>], lanes: usize) -> Vec<u8> {
 }
 
 /// Set every padding bit above `F::DEGREE` in every lane.
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks_mut`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn dirty_rows<F: FieldBuffer>(canonical: &[u8]) -> Vec<u8> {
     assert!(
         F::DEGREE < F::STORAGE_BITS,
@@ -86,6 +90,8 @@ fn dirty_rows<F: FieldBuffer>(canonical: &[u8]) -> Vec<u8> {
     dirty
 }
 
+// Stable Rust cannot use `F::BYTES` as the array length for `as_chunks`.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn assert_canonical<F: FieldBuffer>(rows: &[u8], context: &str) {
     let mut expected = vec![0u8; F::BYTES];
     for (index, lane) in rows.chunks_exact(F::BYTES).enumerate() {
