@@ -35,8 +35,12 @@ retained as `-` so future measurements slot into the same layout.
 | Build | Self suite `--all-features`; competitor harness `benchmarks/afft` with `butterfly-fft/simd512,internals` and `fgf/std` |
 | Execution | `SCHED_IDLE` (`chrt -i 0`) pinned to isolated CPU 3 (`taskset -c 3`); `RAYON_NUM_THREADS=1` |
 | Sampling | Every cell is the Criterion median of one pinned run. Self NTT uses 20 samples, 1 s warm-up, 2 s measurement; competitor groups use 20 samples, 1 s warm-up, and 3 s measurement. |
-| Competitor protocol | Arms interleave within each harness process and are validated against their own output contract before timing |
+| Competitor protocol | Arms run in registration order within each harness process. Each arm is validated against its own output contract before timing. |
 | Setup | Plans, scratch, input generation, and native pointer tables are built outside timed regions. Inputs are deterministic and buffers are warm. |
+
+The additive harness excludes destruction of owned input buffers and native
+row-pointer tables from the timed region. The released measurements below
+predate that harness correction.
 
 ## Number format
 

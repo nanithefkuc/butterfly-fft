@@ -84,7 +84,8 @@ impl LeopardBuffer {
         let row_len = bytes.len() / points;
         assert!(row_len > 0 && row_len.is_multiple_of(64));
 
-        let base = bytes.as_ptr().cast_mut();
+        let mut bytes = bytes;
+        let base = bytes.as_mut_ptr();
         let pointers = (0..points)
             .map(|index| {
                 // SAFETY: each offset names the beginning of a row in `bytes`.

@@ -167,7 +167,7 @@ fn raw_gf16(c: &mut Criterion) {
                     || input.clone(),
                     |mut rows| {
                         butterfly_fft.forward_bytes(black_box(&mut rows), case.row_len);
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -181,7 +181,7 @@ fn raw_gf16(c: &mut Criterion) {
                     || LeopardBuffer::new(input.clone(), case.points),
                     |mut rows| {
                         black_box(&mut rows).forward();
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -195,7 +195,7 @@ fn raw_gf16(c: &mut Criterion) {
                     || NanorsBuffer::new(input.clone(), case.points),
                     |mut rows| {
                         black_box(&mut rows).forward();
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -213,7 +213,7 @@ fn raw_gf16(c: &mut Criterion) {
                     || input.clone(),
                     |mut rows| {
                         butterfly_fft.inverse_bytes(black_box(&mut rows), case.row_len);
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -227,7 +227,7 @@ fn raw_gf16(c: &mut Criterion) {
                     || LeopardBuffer::new(input.clone(), case.points),
                     |mut rows| {
                         black_box(&mut rows).inverse();
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -241,7 +241,7 @@ fn raw_gf16(c: &mut Criterion) {
                     || NanorsBuffer::new(input.clone(), case.points),
                     |mut rows| {
                         black_box(&mut rows).inverse();
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -448,7 +448,7 @@ fn raw_gf8(c: &mut Criterion) {
                     || input.clone(),
                     |mut rows| {
                         butterfly_fft.forward_bytes(black_box(&mut rows), case.row_len);
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -468,7 +468,7 @@ fn raw_gf8(c: &mut Criterion) {
                             log_points,
                             zero,
                         );
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -489,7 +489,7 @@ fn raw_gf8(c: &mut Criterion) {
                                 log_points,
                                 zero,
                             );
-                            black_box(rows);
+                            black_box(rows)
                         },
                         BatchSize::LargeInput,
                     );
@@ -508,7 +508,7 @@ fn raw_gf8(c: &mut Criterion) {
                     || input.clone(),
                     |mut rows| {
                         butterfly_fft.inverse_bytes(black_box(&mut rows), case.row_len);
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -528,7 +528,7 @@ fn raw_gf8(c: &mut Criterion) {
                             log_points,
                             zero,
                         );
-                        black_box(rows);
+                        black_box(rows)
                     },
                     BatchSize::LargeInput,
                 );
@@ -549,7 +549,7 @@ fn raw_gf8(c: &mut Criterion) {
                                 log_points,
                                 zero,
                             );
-                            black_box(rows);
+                            black_box(rows)
                         },
                         BatchSize::LargeInput,
                     );

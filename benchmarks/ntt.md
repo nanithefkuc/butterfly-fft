@@ -78,8 +78,8 @@ with `simd512` enabled (`fgf` resolves `V4x` on Tiger Lake).
 
 Matched-geometry comparison between `butterfly-fft`'s `Goldilocks` plan
 (8-byte lanes, `fgf` `V4x`) and FastECC's MFA NTT over `GF(0xFFF00001)`
-(4-byte lanes, pinned AVX2 build without OpenMP). Arms interleave in one
-process and validate against their own round-trip contracts before timing.
+(4-byte lanes, pinned AVX2 build without OpenMP). Arms run in registration
+order in one process and validate against their own round-trip contracts.
 FastECC's inverse is unnormalized (scales output by point count) and leaves
 its row-pointer table permuted; `butterfly-fft` produces normalized,
 natural-order output.
