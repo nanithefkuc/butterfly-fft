@@ -16,10 +16,32 @@
 //!   several levels deep, where the scratch-based tail subtraction runs.
 //! - **Sub-ranges of the high coset**, not just the whole half.
 
-use butterfly_fft::kernel::ButterflyKernels;
 use butterfly_fft::transform::TransformPlan;
-use fgf::field::{Elem, Field};
-use fgf::{Gf8B, Gf16};
+use fgf::binary::{AES, BinaryField, Polynomial, Rijndael16};
+use fgf::extension::Extension;
+use fgf::{Elem, FieldBuffer, FiniteField};
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
+type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+
+/// Assert that a caught panic's message contains `fragment` (S2).
+fn assert_panic_contains(payload: &Box<dyn std::any::Any + Send>, fragment: &str) {
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .expect("panic payload must be a string");
+    assert!(
+        message.contains(fragment),
+        "panic message {message:?} does not contain {fragment:?}"
+    );
+}
 
 /// Deterministic per-test element stream.
 struct Rng(u64);
@@ -32,13 +54,13 @@ impl Rng {
         self.0
     }
 
-    fn elem<F: Field>(&mut self) -> F::Elem {
+    fn elem<F: FieldBuffer>(&mut self) -> Elem<F> {
         F::decode(&self.next_u64().to_le_bytes()[..F::BYTES])
     }
 }
 
 /// `lanes` independent coefficient vectors of `size` elements each.
-fn random_lanes<F: Field>(rng: &mut Rng, lanes: usize, size: usize) -> Vec<Vec<F::Elem>> {
+fn random_lanes<F: FieldBuffer>(rng: &mut Rng, lanes: usize, size: usize) -> Vec<Vec<Elem<F>>> {
     (0..lanes)
         .map(|_| (0..size).map(|_| rng.elem::<F>()).collect())
         .collect()
@@ -46,7 +68,7 @@ fn random_lanes<F: Field>(rng: &mut Rng, lanes: usize, size: usize) -> Vec<Vec<F
 
 /// Interleave lanes into byte rows: row `i` holds lane `l`'s element `i` at
 /// byte offset `l * F::BYTES`.
-fn pack<F: Field>(lanes: &[Vec<F::Elem>], rows_used: usize) -> Vec<u8> {
+fn pack<F: FieldBuffer>(lanes: &[Vec<Elem<F>>], rows_used: usize) -> Vec<u8> {
     let row_len = lanes.len() * F::BYTES;
     let mut rows = vec![0u8; rows_used * row_len];
     for (lane_index, lane) in lanes.iter().enumerate() {
@@ -58,31 +80,31 @@ fn pack<F: Field>(lanes: &[Vec<F::Elem>], rows_used: usize) -> Vec<u8> {
     rows
 }
 
-fn unpack<F: Field>(rows: &[u8], lanes: usize, row: usize, lane: usize) -> F::Elem {
+fn unpack<F: FieldBuffer>(rows: &[u8], lanes: usize, row: usize, lane: usize) -> Elem<F> {
     let start = row * lanes * F::BYTES + lane * F::BYTES;
     F::decode(&rows[start..start + F::BYTES])
 }
 
 /// Full forward transform of each lane, in the element domain.
-fn forward_lanes<F: ButterflyKernels>(
+fn forward_lanes<F: BinaryField + FieldBuffer>(
     plan: &TransformPlan<F>,
-    lanes: &[Vec<F::Elem>],
-) -> Vec<Vec<F::Elem>> {
+    lanes: &[Vec<Elem<F>>],
+) -> Vec<Vec<Elem<F>>> {
     lanes
         .iter()
         .map(|lane| {
             let mut values = lane.clone();
-            plan.forward(&mut values).unwrap();
+            plan.forward(&mut values);
             values
         })
         .collect()
 }
 
 /// Assert that every lane of `rows` matches `reference` on `indices`.
-fn assert_rows<F: Field>(
+fn assert_rows<F: FieldBuffer>(
     rows: &[u8],
     lanes: usize,
-    reference: &[Vec<F::Elem>],
+    reference: &[Vec<Elem<F>>],
     indices: impl IntoIterator<Item = usize>,
     what: &str,
 ) {
@@ -108,11 +130,11 @@ fn max_log() -> usize {
     if cfg!(miri) { 4 } else { 7 }
 }
 
-fn selected_matches_full<F: ButterflyKernels>(seed: u64) {
+fn selected_matches_full<F: BinaryField + FieldBuffer>(seed: u64) {
     let mut rng = Rng(seed);
     for log_size in 1..=max_log() {
         let size = 1 << log_size;
-        let plan = TransformPlan::<F>::new(size).unwrap();
+        let plan = TransformPlan::<F>::new(size);
         let lanes = random_lanes::<F>(&mut rng, LANES, size);
         let reference = forward_lanes(&plan, &lanes);
         let row_len = LANES * F::BYTES;
@@ -133,8 +155,7 @@ fn selected_matches_full<F: ButterflyKernels>(seed: u64) {
 
         for selected in &subsets {
             let mut rows = pack::<F>(&lanes, size);
-            plan.forward_bytes_selected(&mut rows, row_len, selected)
-                .unwrap();
+            plan.forward_bytes_selected(&mut rows, row_len, selected);
             assert_rows::<F>(
                 &rows,
                 LANES,
@@ -152,11 +173,11 @@ fn selected_matches_full_transform_on_wide_rows() {
     selected_matches_full::<Gf16>(0x0fed_cba9_8765_4321);
 }
 
-fn range_matches_full<F: ButterflyKernels>(seed: u64) {
+fn range_matches_full<F: BinaryField + FieldBuffer>(seed: u64) {
     let mut rng = Rng(seed);
     for log_size in 1..=max_log() {
         let size = 1 << log_size;
-        let plan = TransformPlan::<F>::new(size).unwrap();
+        let plan = TransformPlan::<F>::new(size);
         let lanes = random_lanes::<F>(&mut rng, LANES, size);
         let reference = forward_lanes(&plan, &lanes);
         let row_len = LANES * F::BYTES;
@@ -164,8 +185,7 @@ fn range_matches_full<F: ButterflyKernels>(seed: u64) {
         for start in 0..size {
             for end in start..=size {
                 let mut rows = pack::<F>(&lanes, size);
-                plan.forward_bytes_range(&mut rows, row_len, start..end)
-                    .unwrap();
+                plan.forward_bytes_range(&mut rows, row_len, start..end);
                 assert_rows::<F>(&rows, LANES, &reference, start..end, "range");
             }
         }
@@ -178,11 +198,11 @@ fn every_contiguous_range_matches_full_transform() {
     range_matches_full::<Gf16>(0xdead_beef_cafe_0002);
 }
 
-fn trunc_range_matches_padded<F: ButterflyKernels>(seed: u64) {
+fn trunc_range_matches_padded<F: BinaryField + FieldBuffer>(seed: u64) {
     let mut rng = Rng(seed);
     for log_size in 1..=max_log() {
         let size = 1 << log_size;
-        let plan = TransformPlan::<F>::new(size).unwrap();
+        let plan = TransformPlan::<F>::new(size);
         let row_len = LANES * F::BYTES;
 
         for active in 1..=size {
@@ -190,7 +210,7 @@ fn trunc_range_matches_padded<F: ButterflyKernels>(seed: u64) {
             // the truncated walker exploits.
             let mut lanes = random_lanes::<F>(&mut rng, LANES, size);
             for lane in &mut lanes {
-                lane[active..].fill(F::Elem::ZERO);
+                lane[active..].fill(Elem::<F>::ZERO);
             }
             let reference = forward_lanes(&plan, &lanes);
 
@@ -202,8 +222,7 @@ fn trunc_range_matches_padded<F: ButterflyKernels>(seed: u64) {
                 active.min(size - 1)..size,
             ] {
                 let mut rows = pack::<F>(&lanes, size);
-                plan.forward_bytes_truncated_range(&mut rows, row_len, active, range.clone())
-                    .unwrap();
+                plan.forward_bytes_truncated_range(&mut rows, row_len, active, range.clone());
                 assert_rows::<F>(&rows, LANES, &reference, range, "trunc");
             }
         }
@@ -219,41 +238,38 @@ fn truncated_forward_matches_zero_padded_full_transform() {
 /// `active == 0` means "nothing to evaluate": the buffer must be untouched.
 #[test]
 fn truncated_forward_with_no_active_prefix_is_a_no_op() {
-    let plan = TransformPlan::<Gf16>::new(16).unwrap();
+    let plan = TransformPlan::<Gf16>::new(16);
     let mut rng = Rng(0x5555_aaaa_5555_aaaa);
     let lanes = random_lanes::<Gf16>(&mut rng, LANES, 16);
     let original = pack::<Gf16>(&lanes, 16);
     let mut rows = original.clone();
-    plan.forward_bytes_truncated_range(&mut rows, LANES * 2, 0, 0..16)
-        .unwrap();
+    plan.forward_bytes_truncated_range(&mut rows, LANES * 2, 0, 0..16);
     assert_eq!(rows, original);
     // An empty output range is equally inert.
-    plan.forward_bytes_range(&mut rows, LANES * 2, 4..4)
-        .unwrap();
+    plan.forward_bytes_range(&mut rows, LANES * 2, 4..4);
     assert_eq!(rows, original);
 }
 
-fn high_coset_matches_full<F: ButterflyKernels>(seed: u64) {
+fn high_coset_matches_full<F: BinaryField + FieldBuffer>(seed: u64) {
     let mut rng = Rng(seed);
     for log_size in 2..=max_log() {
         let size = 1 << log_size;
         let half = size / 2;
-        let plan = TransformPlan::<F>::new(size).unwrap();
+        let plan = TransformPlan::<F>::new(size);
         let row_len = LANES * F::BYTES;
 
         // The high coset evaluates `half` coefficients zero-padded to the
         // full domain, and reports transform points `half..size`.
         let mut lanes = random_lanes::<F>(&mut rng, LANES, size);
         for lane in &mut lanes {
-            lane[half..].fill(F::Elem::ZERO);
+            lane[half..].fill(Elem::<F>::ZERO);
         }
         let reference = forward_lanes(&plan, &lanes);
 
         for start in 0..half {
             for end in start..=half {
                 let mut rows = pack::<F>(&lanes, half);
-                plan.forward_bytes_high_coset_range(&mut rows, row_len, start..end)
-                    .unwrap();
+                plan.forward_bytes_high_coset_range(&mut rows, row_len, start..end);
                 for index in start..end {
                     for (lane, expected) in reference.iter().enumerate().take(LANES) {
                         assert_eq!(
@@ -275,27 +291,26 @@ fn high_coset_sub_ranges_match_full_transform() {
     high_coset_matches_full::<Gf16>(0x9876_5432_10fe_dcba);
 }
 
-fn inverse_truncated_recovers<F: ButterflyKernels>(seed: u64) {
+fn inverse_truncated_recovers<F: BinaryField + FieldBuffer>(seed: u64) {
     let mut rng = Rng(seed);
     for log_size in 1..=max_log() {
         let size = 1 << log_size;
-        let plan = TransformPlan::<F>::new(size).unwrap();
+        let plan = TransformPlan::<F>::new(size);
         let row_len = LANES * F::BYTES;
 
         for active in 1..=size {
             let mut lanes = random_lanes::<F>(&mut rng, LANES, size);
             for lane in &mut lanes {
-                lane[active..].fill(F::Elem::ZERO);
+                lane[active..].fill(Elem::<F>::ZERO);
             }
             let evaluations = forward_lanes(&plan, &lanes);
 
             let mut rows = pack::<F>(&evaluations, size);
-            let scratch_rows = plan.inverse_bytes_truncated_scratch_rows(active).unwrap();
+            let scratch_rows = plan.inverse_bytes_truncated_scratch_rows(active);
             // Poison the scratch: a walker that reads it before writing must
             // not pass.
             let mut scratch = vec![0xA5u8; scratch_rows * row_len];
-            plan.inverse_bytes_truncated_scratch(&mut rows, row_len, active, &mut scratch)
-                .unwrap();
+            plan.inverse_bytes_truncated_scratch(&mut rows, row_len, active, &mut scratch);
             assert_rows::<F>(&rows, LANES, &lanes, 0..active, "inverse truncated");
         }
     }
@@ -311,52 +326,63 @@ fn truncated_inverse_recovers_every_active_prefix() {
 /// less has to be rejected, and the stated amount has to suffice.
 #[test]
 fn scratch_sizing_is_tight() {
-    let plan = TransformPlan::<Gf16>::new(64).unwrap();
+    let plan = TransformPlan::<Gf16>::new(64);
     let row_len = 2;
     for active in 1..=64usize {
-        let rows_needed = plan.inverse_bytes_truncated_scratch_rows(active).unwrap();
+        let rows_needed = plan.inverse_bytes_truncated_scratch_rows(active);
         if rows_needed == 0 {
             continue;
         }
-        let mut rows = vec![0u8; 64 * row_len];
+        let pristine = vec![0u8; 64 * row_len];
+        let mut rows = pristine.clone();
         let mut short = vec![0u8; rows_needed * row_len - 1];
-        assert!(
-            plan.inverse_bytes_truncated_scratch(&mut rows, row_len, active, &mut short)
-                .is_err(),
-            "active {active} accepted undersized scratch"
-        );
+        let short_pristine = short.clone();
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            plan.inverse_bytes_truncated_scratch(&mut rows, row_len, active, &mut short);
+        }))
+        .expect_err("active {active} accepted undersized scratch");
+        assert_panic_contains(&panic, "scratch too small");
+        assert_eq!(rows, pristine, "active {active} mutated rows");
+        assert_eq!(short, short_pristine, "active {active} mutated scratch");
     }
 }
 
 #[test]
 fn invalid_geometry_preserves_destination_and_workspace() {
-    use butterfly_fft::TransformError;
-
-    let plan = TransformPlan::<Gf16>::new(8).unwrap();
+    let plan = TransformPlan::<Gf16>::new(8);
     let mut rows = [0x5au8; 16];
     let mut scratch = [0xa5u8; 8];
-    assert_eq!(
-        plan.forward_bytes_selected(&mut rows, 2, &[8]),
-        Err(TransformError::InvalidSelection)
-    );
-    assert_eq!(
-        plan.forward_bytes_truncated_range(&mut rows, 2, 9, 0..8),
-        Err(TransformError::InvalidActivePrefix { active: 9, size: 8 })
-    );
-    assert_eq!(
-        plan.inverse_bytes_truncated_scratch(&mut rows, 2, 0, &mut scratch),
-        Err(TransformError::InvalidActivePrefix { active: 0, size: 8 })
-    );
-    assert_eq!(rows, [0x5a; 16]);
-    assert_eq!(scratch, [0xa5; 8]);
+    let rows_pristine = rows;
+    let scratch_pristine = scratch;
 
-    let small = TransformPlan::<Gf16>::new(2).unwrap();
-    assert_eq!(
-        small.forward_bytes_high_coset_range(&mut rows[..2], 2, 0..1),
-        Err(TransformError::UnsupportedPlanSize {
-            size: 2,
-            minimum: 4
-        })
-    );
-    assert_eq!(rows, [0x5a; 16]);
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        plan.forward_bytes_selected(&mut rows, 2, &[8]);
+    }))
+    .expect_err("out-of-range selection must panic");
+    assert_panic_contains(&panic, "selected rows must be in range");
+    assert_eq!(rows, rows_pristine);
+
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        plan.forward_bytes_truncated_range(&mut rows, 2, 9, 0..8);
+    }))
+    .expect_err("oversized active prefix must panic");
+    assert_panic_contains(&panic, "active prefix 9 is invalid for size 8");
+    assert_eq!(rows, rows_pristine);
+
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        plan.inverse_bytes_truncated_scratch(&mut rows, 2, 0, &mut scratch);
+    }))
+    .expect_err("zero active prefix must panic");
+    assert_panic_contains(&panic, "active prefix 0 is invalid for size 8");
+    assert_eq!(rows, rows_pristine);
+    assert_eq!(scratch, scratch_pristine);
+
+    let minimal = TransformPlan::<Gf16>::new(1);
+    let mut row = [0x5au8; 2];
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        minimal.forward_bytes_high_coset_range(&mut row, 2, 0..0);
+    }))
+    .expect_err("size-one high coset must panic");
+    assert_panic_contains(&panic, "plan size 1 is unsupported: need at least 2");
+    assert_eq!(row, [0x5a; 2]);
 }

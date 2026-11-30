@@ -6,14 +6,13 @@
 
 use ::core::ops::Range;
 
-use fgf::field::Elem;
+use fgf::binary::BinaryField;
 use fgf::ops::{self, Coeff};
+use fgf::{Elem, FieldBuffer, FieldElem};
 
-use crate::kernel::{
-    ButterflyBackend, ButterflyKernels, fused_forward_backend, fused_inverse_backend,
-};
+use crate::kernel::{ButterflyBackend, fused_forward_backend, fused_inverse_backend};
 
-pub(super) fn forward_node<E: Elem>(
+pub(super) fn forward_node<E: FieldElem>(
     values: &mut [E],
     factors: &[E],
     node: usize,
@@ -35,7 +34,7 @@ pub(super) fn forward_node<E: Elem>(
     }
 }
 
-pub(super) fn inverse_node<E: Elem>(
+pub(super) fn inverse_node<E: FieldElem>(
     values: &mut [E],
     factors: &[E],
     node: usize,
@@ -57,7 +56,7 @@ pub(super) fn inverse_node<E: Elem>(
     }
 }
 
-fn derivative_into_bytes_add_node<F: ButterflyKernels>(
+fn derivative_into_bytes_add_node<F: BinaryField + FieldBuffer>(
     derivative: &mut [u8],
     coefficients: &[u8],
     factors: &[Coeff<F>],
@@ -75,7 +74,7 @@ fn derivative_into_bytes_add_node<F: ButterflyKernels>(
     derivative_into_bytes_add_node(derivative_high, coefficient_high, factors, dimension - 1);
 }
 
-pub(super) fn derivative_into_bytes_overwrite_node<F: ButterflyKernels>(
+pub(super) fn derivative_into_bytes_overwrite_node<F: BinaryField + FieldBuffer>(
     derivative: &mut [u8],
     coefficients: &[u8],
     factors: &[Coeff<F>],
@@ -103,9 +102,9 @@ const BASE_DIMENSION: usize = 3;
 /// child subtrees depth-first. All butterflies stay within one small row
 /// block, so per-call kernel setup amortizes over the subtree instead of
 /// paying one call frame per level.
-fn forward_bytes_base<F: ButterflyKernels, B: ButterflyBackend<F>>(
+fn forward_bytes_base<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
 ) {
@@ -150,9 +149,9 @@ fn forward_bytes_base<F: ButterflyKernels, B: ButterflyBackend<F>>(
 
 /// Fused base case, inverse order: both child subtrees first, then the
 /// node's butterfly.
-fn inverse_bytes_base<F: ButterflyKernels, B: ButterflyBackend<F>>(
+fn inverse_bytes_base<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
 ) {
@@ -194,9 +193,9 @@ fn inverse_bytes_base<F: ButterflyKernels, B: ButterflyBackend<F>>(
     }
 }
 
-pub(super) fn forward_bytes_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(super) fn forward_bytes_node<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
 ) {
@@ -212,9 +211,9 @@ pub(super) fn forward_bytes_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
     forward_bytes_node::<F, B>(high_half, factors, node * 2 + 1, dimension - 1);
 }
 
-pub(super) fn inverse_bytes_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(super) fn inverse_bytes_node<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
 ) {
@@ -230,10 +229,10 @@ pub(super) fn inverse_bytes_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
     fused_inverse_backend::<F, B>(low_half, high_half, factor);
 }
 
-pub(super) fn forward_bytes_selected_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(super) fn forward_bytes_selected_node<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
     row_len: usize,
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
     row_offset: usize,
@@ -273,10 +272,10 @@ pub(super) fn forward_bytes_selected_node<F: ButterflyKernels, B: ButterflyBacke
     }
 }
 
-pub(super) fn forward_bytes_range_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(super) fn forward_bytes_range_node<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
     row_len: usize,
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
     range_start: usize,
@@ -314,10 +313,13 @@ pub(super) fn forward_bytes_range_node<F: ButterflyKernels, B: ButterflyBackend<
     }
 }
 
-pub(super) fn forward_bytes_truncated_range_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(super) fn forward_bytes_truncated_range_node<
+    F: BinaryField + FieldBuffer,
+    B: ButterflyBackend<F>,
+>(
     rows: &mut [u8],
     row_len: usize,
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
     active: usize,
@@ -367,8 +369,21 @@ pub(super) fn forward_bytes_truncated_range_node<F: ButterflyKernels, B: Butterf
         return;
     }
 
+    // Only the high rows inside the active prefix carry coefficients. The
+    // remaining high rows are zero on entry, so their outputs equal the
+    // untouched low rows; copying there avoids reading the caller's zero
+    // tail at all.
+    let right_active = active - half_rows;
+    let right_bytes = right_active * row_len;
     let factor = factors[node];
-    fused_forward_backend::<F, B>(low_half, high_half, factor);
+    fused_forward_backend::<F, B>(
+        &mut low_half[..right_bytes],
+        &mut high_half[..right_bytes],
+        factor,
+    );
+    if range.end > half_rows && right_bytes < half_bytes {
+        high_half[right_bytes..].copy_from_slice(&low_half[right_bytes..]);
+    }
     if dimension <= 1 {
         return;
     }
@@ -396,10 +411,10 @@ pub(super) fn forward_bytes_truncated_range_node<F: ButterflyKernels, B: Butterf
     }
 }
 
-pub(super) fn inverse_bytes_truncated_node<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(super) fn inverse_bytes_truncated_node<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     rows: &mut [u8],
     row_len: usize,
-    factors: &[F::Elem],
+    factors: &[Elem<F>],
     node: usize,
     dimension: usize,
     active: usize,
@@ -451,12 +466,7 @@ pub(super) fn inverse_bytes_truncated_node<F: ButterflyKernels, B: ButterflyBack
             0,
             right_active,
         );
-        for (evaluation, contribution) in high_half[..tail_start]
-            .iter_mut()
-            .zip(&known_tail[..tail_start])
-        {
-            *evaluation ^= contribution;
-        }
+        ops::add_assign::<F>(&mut high_half[..tail_start], &known_tail[..tail_start]);
     }
     inverse_bytes_truncated_node::<F, B>(
         high_half,

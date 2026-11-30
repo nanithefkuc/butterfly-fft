@@ -1,0 +1,248 @@
+pub mod butterfly_fft
+pub use butterfly_fft::Backend
+pub mod butterfly_fft::basis
+pub struct butterfly_fft::basis::BitBasis
+impl core::clone::Clone for butterfly_fft::basis::BitBasis
+pub fn butterfly_fft::basis::BitBasis::clone(&self) -> Self
+impl core::clone::TrivialClone for butterfly_fft::basis::BitBasis
+impl core::cmp::Eq for butterfly_fft::basis::BitBasis
+impl core::cmp::PartialEq for butterfly_fft::basis::BitBasis
+pub fn butterfly_fft::basis::BitBasis::eq(&self, &Self) -> bool
+impl core::default::Default for butterfly_fft::basis::BitBasis
+pub fn butterfly_fft::basis::BitBasis::default() -> Self
+impl core::fmt::Debug for butterfly_fft::basis::BitBasis
+pub fn butterfly_fft::basis::BitBasis::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for butterfly_fft::basis::BitBasis
+impl core::marker::StructuralPartialEq for butterfly_fft::basis::BitBasis
+impl<F: fgf::field::binary::BinaryField> butterfly_fft::basis::OrderedBasis<F> for butterfly_fft::basis::BitBasis
+pub fn butterfly_fft::basis::BitBasis::bits(&self) -> usize
+pub fn butterfly_fft::basis::BitBasis::element(&self, usize) -> fgf::field::Elem<F>
+pub fn butterfly_fft::basis::BitBasis::prefix(&self, usize) -> alloc::vec::Vec<fgf::field::Elem<F>>
+impl core::marker::Freeze for butterfly_fft::basis::BitBasis
+impl core::marker::Send for butterfly_fft::basis::BitBasis
+impl core::marker::Sync for butterfly_fft::basis::BitBasis
+impl core::marker::Unpin for butterfly_fft::basis::BitBasis
+impl core::marker::UnsafeUnpin for butterfly_fft::basis::BitBasis
+impl core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::basis::BitBasis
+impl core::panic::unwind_safe::UnwindSafe for butterfly_fft::basis::BitBasis
+pub struct butterfly_fft::basis::CantorBasis<F: fgf::field::binary::BinaryField>
+impl<F: fgf::field::binary::BinaryField> butterfly_fft::basis::CantorBasis<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::build() -> core::result::Result<Self, butterfly_fft::basis::NoCantorBasisError>
+pub fn butterfly_fft::basis::CantorBasis<F>::elements(&self) -> &[fgf::field::Elem<F>]
+impl<F: core::clone::Clone + fgf::field::binary::BinaryField> core::clone::Clone for butterfly_fft::basis::CantorBasis<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::clone(&self) -> Self
+impl<F: core::fmt::Debug + fgf::field::binary::BinaryField> core::fmt::Debug for butterfly_fft::basis::CantorBasis<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F: fgf::field::binary::BinaryField> butterfly_fft::basis::OrderedBasis<F> for butterfly_fft::basis::CantorBasis<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::bits(&self) -> usize
+pub fn butterfly_fft::basis::CantorBasis<F>::element(&self, usize) -> fgf::field::Elem<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::prefix(&self, usize) -> alloc::vec::Vec<fgf::field::Elem<F>>
+impl<F> core::marker::Freeze for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Freeze
+impl<F> core::marker::Send for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Send
+impl<F> core::marker::Sync for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Sync
+impl<F> core::marker::Unpin for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for butterfly_fft::basis::CantorBasis<F> where alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::UnwindSafe
+pub struct butterfly_fft::basis::CoordinateMap<F: fgf::field::binary::BinaryField>
+impl<F: fgf::field::binary::BinaryField> butterfly_fft::basis::CoordinateMap<F>
+pub fn butterfly_fft::basis::CoordinateMap<F>::from_basis(&impl butterfly_fft::basis::OrderedBasis<F>) -> core::result::Result<Self, butterfly_fft::basis::DependentBasisError>
+pub fn butterfly_fft::basis::CoordinateMap<F>::new(&[fgf::field::Elem<F>]) -> core::result::Result<Self, butterfly_fft::basis::DependentBasisError>
+pub fn butterfly_fft::basis::CoordinateMap<F>::to_coordinates(&self, fgf::field::Elem<F>) -> u64
+pub fn butterfly_fft::basis::CoordinateMap<F>::to_element(&self, u64) -> fgf::field::Elem<F>
+impl<F: core::clone::Clone + fgf::field::binary::BinaryField> core::clone::Clone for butterfly_fft::basis::CoordinateMap<F>
+pub fn butterfly_fft::basis::CoordinateMap<F>::clone(&self) -> Self
+impl<F: core::fmt::Debug + fgf::field::binary::BinaryField> core::fmt::Debug for butterfly_fft::basis::CoordinateMap<F>
+pub fn butterfly_fft::basis::CoordinateMap<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F> core::marker::Freeze for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::marker::Freeze
+impl<F> core::marker::Send for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::marker::Send
+impl<F> core::marker::Sync for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::marker::Sync
+impl<F> core::marker::Unpin for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for butterfly_fft::basis::CoordinateMap<F> where core::marker::PhantomData<fn() -> F>: core::panic::unwind_safe::UnwindSafe
+#[non_exhaustive] pub struct butterfly_fft::basis::DependentBasisError
+impl core::clone::Clone for butterfly_fft::basis::DependentBasisError
+pub fn butterfly_fft::basis::DependentBasisError::clone(&self) -> Self
+impl core::clone::TrivialClone for butterfly_fft::basis::DependentBasisError
+impl core::cmp::Eq for butterfly_fft::basis::DependentBasisError
+impl core::cmp::PartialEq for butterfly_fft::basis::DependentBasisError
+pub fn butterfly_fft::basis::DependentBasisError::eq(&self, &Self) -> bool
+impl core::error::Error for butterfly_fft::basis::DependentBasisError
+impl core::fmt::Debug for butterfly_fft::basis::DependentBasisError
+pub fn butterfly_fft::basis::DependentBasisError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for butterfly_fft::basis::DependentBasisError
+pub fn butterfly_fft::basis::DependentBasisError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for butterfly_fft::basis::DependentBasisError
+impl core::marker::StructuralPartialEq for butterfly_fft::basis::DependentBasisError
+impl core::marker::Freeze for butterfly_fft::basis::DependentBasisError
+impl core::marker::Send for butterfly_fft::basis::DependentBasisError
+impl core::marker::Sync for butterfly_fft::basis::DependentBasisError
+impl core::marker::Unpin for butterfly_fft::basis::DependentBasisError
+impl core::marker::UnsafeUnpin for butterfly_fft::basis::DependentBasisError
+impl core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::basis::DependentBasisError
+impl core::panic::unwind_safe::UnwindSafe for butterfly_fft::basis::DependentBasisError
+#[non_exhaustive] pub struct butterfly_fft::basis::NoCantorBasisError
+pub butterfly_fft::basis::NoCantorBasisError::dimension: usize
+impl core::clone::Clone for butterfly_fft::basis::NoCantorBasisError
+pub fn butterfly_fft::basis::NoCantorBasisError::clone(&self) -> Self
+impl core::clone::TrivialClone for butterfly_fft::basis::NoCantorBasisError
+impl core::cmp::Eq for butterfly_fft::basis::NoCantorBasisError
+pub fn butterfly_fft::basis::NoCantorBasisError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for butterfly_fft::basis::NoCantorBasisError
+pub fn butterfly_fft::basis::NoCantorBasisError::eq(&self, &Self) -> bool
+impl core::error::Error for butterfly_fft::basis::NoCantorBasisError
+impl core::fmt::Debug for butterfly_fft::basis::NoCantorBasisError
+pub fn butterfly_fft::basis::NoCantorBasisError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for butterfly_fft::basis::NoCantorBasisError
+pub fn butterfly_fft::basis::NoCantorBasisError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for butterfly_fft::basis::NoCantorBasisError
+impl core::marker::StructuralPartialEq for butterfly_fft::basis::NoCantorBasisError
+impl core::marker::Freeze for butterfly_fft::basis::NoCantorBasisError
+impl core::marker::Send for butterfly_fft::basis::NoCantorBasisError
+impl core::marker::Sync for butterfly_fft::basis::NoCantorBasisError
+impl core::marker::Unpin for butterfly_fft::basis::NoCantorBasisError
+impl core::marker::UnsafeUnpin for butterfly_fft::basis::NoCantorBasisError
+impl core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::basis::NoCantorBasisError
+impl core::panic::unwind_safe::UnwindSafe for butterfly_fft::basis::NoCantorBasisError
+pub trait butterfly_fft::basis::OrderedBasis<F: fgf::field::binary::BinaryField>: core::marker::Send + core::marker::Sync
+pub fn butterfly_fft::basis::OrderedBasis::bits(&self) -> usize
+pub fn butterfly_fft::basis::OrderedBasis::element(&self, usize) -> fgf::field::Elem<F>
+pub fn butterfly_fft::basis::OrderedBasis::prefix(&self, usize) -> alloc::vec::Vec<fgf::field::Elem<F>>
+impl<F: fgf::field::binary::BinaryField> butterfly_fft::basis::OrderedBasis<F> for butterfly_fft::basis::BitBasis
+pub fn butterfly_fft::basis::BitBasis::bits(&self) -> usize
+pub fn butterfly_fft::basis::BitBasis::element(&self, usize) -> fgf::field::Elem<F>
+pub fn butterfly_fft::basis::BitBasis::prefix(&self, usize) -> alloc::vec::Vec<fgf::field::Elem<F>>
+impl<F: fgf::field::binary::BinaryField> butterfly_fft::basis::OrderedBasis<F> for butterfly_fft::basis::CantorBasis<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::bits(&self) -> usize
+pub fn butterfly_fft::basis::CantorBasis<F>::element(&self, usize) -> fgf::field::Elem<F>
+pub fn butterfly_fft::basis::CantorBasis<F>::prefix(&self, usize) -> alloc::vec::Vec<fgf::field::Elem<F>>
+pub fn butterfly_fft::basis::cantor_basis<F>() -> core::result::Result<alloc::rcs::arc::Arc<butterfly_fft::basis::CantorBasis<F>>, butterfly_fft::basis::NoCantorBasisError> where F: fgf::field::binary::BinaryField
+pub const fn butterfly_fft::basis::conversion_scratch_elements(usize) -> usize
+pub fn butterfly_fft::basis::evaluate_bytes_scratch<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [u8], usize, &butterfly_fft::transform::TransformPlan<F>, &mut [u8])
+pub fn butterfly_fft::basis::interpolate_bytes_scratch<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [u8], usize, &butterfly_fft::transform::TransformPlan<F>, &mut [u8])
+pub fn butterfly_fft::basis::monomial_to_novel<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [fgf::field::Elem<F>], &butterfly_fft::transform::TransformPlan<F>)
+pub fn butterfly_fft::basis::monomial_to_novel_bytes_scratch<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [u8], usize, &butterfly_fft::transform::TransformPlan<F>, &mut [u8])
+pub fn butterfly_fft::basis::monomial_to_novel_scratch<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [fgf::field::Elem<F>], &butterfly_fft::transform::TransformPlan<F>, &mut [fgf::field::Elem<F>])
+pub fn butterfly_fft::basis::novel_to_monomial<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [fgf::field::Elem<F>], &butterfly_fft::transform::TransformPlan<F>)
+pub fn butterfly_fft::basis::novel_to_monomial_bytes_scratch<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [u8], usize, &butterfly_fft::transform::TransformPlan<F>, &mut [u8])
+pub fn butterfly_fft::basis::novel_to_monomial_scratch<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>(&mut [fgf::field::Elem<F>], &butterfly_fft::transform::TransformPlan<F>, &mut [fgf::field::Elem<F>])
+pub fn butterfly_fft::basis::point_of<F: fgf::field::binary::BinaryField>(&[fgf::field::Elem<F>], usize) -> fgf::field::Elem<F>
+pub mod butterfly_fft::ntt
+#[non_exhaustive] pub struct butterfly_fft::ntt::InvalidRootError
+impl core::clone::Clone for butterfly_fft::ntt::InvalidRootError
+pub fn butterfly_fft::ntt::InvalidRootError::clone(&self) -> Self
+impl core::clone::TrivialClone for butterfly_fft::ntt::InvalidRootError
+impl core::cmp::Eq for butterfly_fft::ntt::InvalidRootError
+impl core::cmp::PartialEq for butterfly_fft::ntt::InvalidRootError
+pub fn butterfly_fft::ntt::InvalidRootError::eq(&self, &Self) -> bool
+impl core::error::Error for butterfly_fft::ntt::InvalidRootError
+impl core::fmt::Debug for butterfly_fft::ntt::InvalidRootError
+pub fn butterfly_fft::ntt::InvalidRootError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for butterfly_fft::ntt::InvalidRootError
+pub fn butterfly_fft::ntt::InvalidRootError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for butterfly_fft::ntt::InvalidRootError
+impl core::marker::StructuralPartialEq for butterfly_fft::ntt::InvalidRootError
+impl core::marker::Freeze for butterfly_fft::ntt::InvalidRootError
+impl core::marker::Send for butterfly_fft::ntt::InvalidRootError
+impl core::marker::Sync for butterfly_fft::ntt::InvalidRootError
+impl core::marker::Unpin for butterfly_fft::ntt::InvalidRootError
+impl core::marker::UnsafeUnpin for butterfly_fft::ntt::InvalidRootError
+impl core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::ntt::InvalidRootError
+impl core::panic::unwind_safe::UnwindSafe for butterfly_fft::ntt::InvalidRootError
+pub struct butterfly_fft::ntt::NttPlan<F: fgf::field::FieldBuffer>
+impl<F: fgf::field::FieldBuffer> butterfly_fft::ntt::NttPlan<F>
+pub const butterfly_fft::ntt::NttPlan<F>::MAX_LOG_SIZE: usize
+pub const butterfly_fft::ntt::NttPlan<F>::MAX_SIZE: usize
+pub fn butterfly_fft::ntt::NttPlan<F>::forward_bytes_scratch(&self, &mut [u8], usize, &mut butterfly_fft::ntt::NttScratch)
+pub fn butterfly_fft::ntt::NttPlan<F>::inverse_bytes_scratch(&self, &mut [u8], usize, &mut butterfly_fft::ntt::NttScratch)
+pub fn butterfly_fft::ntt::NttPlan<F>::new(usize) -> Self where F: fgf::field::HasGenerator
+pub fn butterfly_fft::ntt::NttPlan<F>::root(&self) -> fgf::field::Elem<F>
+pub fn butterfly_fft::ntt::NttPlan<F>::scratch(&self, usize) -> butterfly_fft::ntt::NttScratch
+pub const fn butterfly_fft::ntt::NttPlan<F>::size(&self) -> usize
+pub fn butterfly_fft::ntt::NttPlan<F>::with_root(usize, fgf::field::Elem<F>) -> core::result::Result<Self, butterfly_fft::ntt::InvalidRootError>
+impl<F: core::clone::Clone + fgf::field::FieldBuffer> core::clone::Clone for butterfly_fft::ntt::NttPlan<F>
+pub fn butterfly_fft::ntt::NttPlan<F>::clone(&self) -> Self
+impl<F: core::fmt::Debug + fgf::field::FieldBuffer> core::fmt::Debug for butterfly_fft::ntt::NttPlan<F>
+pub fn butterfly_fft::ntt::NttPlan<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F> core::marker::Freeze for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::marker::Freeze, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Freeze + core::marker::Freeze, fgf::ops::coefficient::Coeff<F>: core::marker::Freeze
+impl<F> core::marker::Send for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::marker::Send, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Send + core::marker::Send, fgf::ops::coefficient::Coeff<F>: core::marker::Send
+impl<F> core::marker::Sync for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::marker::Sync, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Sync + core::marker::Sync, fgf::ops::coefficient::Coeff<F>: core::marker::Sync
+impl<F> core::marker::Unpin for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::marker::Unpin, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Unpin + core::marker::Unpin, fgf::ops::coefficient::Coeff<F>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::UnsafeUnpin + core::marker::UnsafeUnpin, fgf::ops::coefficient::Coeff<F>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::RefUnwindSafe, fgf::ops::coefficient::Coeff<F>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for butterfly_fft::ntt::NttPlan<F> where fgf::field::Elem<F>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::panic::unwind_safe::UnwindSafe + core::panic::unwind_safe::UnwindSafe, fgf::ops::coefficient::Coeff<F>: core::panic::unwind_safe::UnwindSafe
+pub struct butterfly_fft::ntt::NttScratch
+impl core::clone::Clone for butterfly_fft::ntt::NttScratch
+pub fn butterfly_fft::ntt::NttScratch::clone(&self) -> Self
+impl core::fmt::Debug for butterfly_fft::ntt::NttScratch
+pub fn butterfly_fft::ntt::NttScratch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for butterfly_fft::ntt::NttScratch
+impl core::marker::Send for butterfly_fft::ntt::NttScratch
+impl core::marker::Sync for butterfly_fft::ntt::NttScratch
+impl core::marker::Unpin for butterfly_fft::ntt::NttScratch
+impl core::marker::UnsafeUnpin for butterfly_fft::ntt::NttScratch
+impl core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::ntt::NttScratch
+impl core::panic::unwind_safe::UnwindSafe for butterfly_fft::ntt::NttScratch
+pub mod butterfly_fft::transform
+pub struct butterfly_fft::transform::PlanCache<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>
+impl<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer> butterfly_fft::transform::PlanCache<F>
+pub fn butterfly_fft::transform::PlanCache<F>::new() -> Self
+pub fn butterfly_fft::transform::PlanCache<F>::shared(&mut self, usize) -> alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>
+impl<F: core::clone::Clone + fgf::field::binary::BinaryField + fgf::field::FieldBuffer> core::clone::Clone for butterfly_fft::transform::PlanCache<F>
+pub fn butterfly_fft::transform::PlanCache<F>::clone(&self) -> Self
+impl<F: core::fmt::Debug + fgf::field::binary::BinaryField + fgf::field::FieldBuffer> core::fmt::Debug for butterfly_fft::transform::PlanCache<F>
+pub fn butterfly_fft::transform::PlanCache<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer> core::default::Default for butterfly_fft::transform::PlanCache<F>
+pub fn butterfly_fft::transform::PlanCache<F>::default() -> Self
+impl<F> core::marker::Freeze for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::marker::Freeze
+impl<F> core::marker::Send for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::marker::Send
+impl<F> core::marker::Sync for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::marker::Sync
+impl<F> core::marker::Unpin for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for butterfly_fft::transform::PlanCache<F> where alloc::vec::Vec<core::option::Option<alloc::rcs::arc::Arc<butterfly_fft::transform::TransformPlan<F>>>>: core::panic::unwind_safe::UnwindSafe
+pub struct butterfly_fft::transform::TransformPlan<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>
+impl<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer> butterfly_fft::transform::TransformPlan<F>
+pub const butterfly_fft::transform::TransformPlan<F>::MAX_LOG_SIZE: usize
+pub const butterfly_fft::transform::TransformPlan<F>::MAX_SIZE: usize
+pub fn butterfly_fft::transform::TransformPlan<F>::basis(&self) -> &[fgf::field::Elem<F>]
+pub fn butterfly_fft::transform::TransformPlan<F>::derivative_into(&self, &mut [fgf::field::Elem<F>], &[fgf::field::Elem<F>])
+pub fn butterfly_fft::transform::TransformPlan<F>::derivative_into_bytes(&self, &mut [u8], usize, &[u8])
+pub fn butterfly_fft::transform::TransformPlan<F>::derivative_plus_identity_bytes(&self, &mut [u8], usize)
+pub fn butterfly_fft::transform::TransformPlan<F>::forward(&self, &mut [fgf::field::Elem<F>])
+pub fn butterfly_fft::transform::TransformPlan<F>::forward_bytes(&self, &mut [u8], usize)
+pub fn butterfly_fft::transform::TransformPlan<F>::forward_bytes_high_coset_range(&self, &mut [u8], usize, core::ops::range::Range<usize>)
+pub fn butterfly_fft::transform::TransformPlan<F>::forward_bytes_range(&self, &mut [u8], usize, core::ops::range::Range<usize>)
+pub fn butterfly_fft::transform::TransformPlan<F>::forward_bytes_selected(&self, &mut [u8], usize, &[usize])
+pub fn butterfly_fft::transform::TransformPlan<F>::forward_bytes_truncated_range(&self, &mut [u8], usize, usize, core::ops::range::Range<usize>)
+pub fn butterfly_fft::transform::TransformPlan<F>::inverse(&self, &mut [fgf::field::Elem<F>])
+pub fn butterfly_fft::transform::TransformPlan<F>::inverse_bytes(&self, &mut [u8], usize)
+pub fn butterfly_fft::transform::TransformPlan<F>::inverse_bytes_truncated_scratch(&self, &mut [u8], usize, usize, &mut [u8])
+pub fn butterfly_fft::transform::TransformPlan<F>::inverse_bytes_truncated_scratch_rows(&self, usize) -> usize
+pub const fn butterfly_fft::transform::TransformPlan<F>::log_size(&self) -> usize
+pub fn butterfly_fft::transform::TransformPlan<F>::new(usize) -> Self
+pub fn butterfly_fft::transform::TransformPlan<F>::new_shifted(usize, fgf::field::Elem<F>) -> Self
+pub fn butterfly_fft::transform::TransformPlan<F>::point_element(&self, usize) -> fgf::field::Elem<F>
+pub fn butterfly_fft::transform::TransformPlan<F>::points(&self) -> alloc::vec::Vec<fgf::field::Elem<F>>
+pub fn butterfly_fft::transform::TransformPlan<F>::shared(usize) -> alloc::rcs::arc::Arc<Self>
+pub const fn butterfly_fft::transform::TransformPlan<F>::shift(&self) -> fgf::field::Elem<F>
+pub const fn butterfly_fft::transform::TransformPlan<F>::size(&self) -> usize
+pub fn butterfly_fft::transform::TransformPlan<F>::vanishing_polynomial(&self) -> alloc::vec::Vec<fgf::field::Elem<F>>
+pub fn butterfly_fft::transform::TransformPlan<F>::with_basis(usize, &[fgf::field::Elem<F>]) -> core::result::Result<Self, butterfly_fft::basis::DependentBasisError>
+pub fn butterfly_fft::transform::TransformPlan<F>::with_basis_and_shift(usize, &[fgf::field::Elem<F>], fgf::field::Elem<F>) -> core::result::Result<Self, butterfly_fft::basis::DependentBasisError>
+impl<F: core::clone::Clone + fgf::field::binary::BinaryField + fgf::field::FieldBuffer> core::clone::Clone for butterfly_fft::transform::TransformPlan<F>
+pub fn butterfly_fft::transform::TransformPlan<F>::clone(&self) -> Self
+impl<F: core::fmt::Debug + fgf::field::binary::BinaryField + fgf::field::FieldBuffer> core::fmt::Debug for butterfly_fft::transform::TransformPlan<F>
+pub fn butterfly_fft::transform::TransformPlan<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<F> core::marker::Freeze for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::marker::Freeze, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Freeze, alloc::vec::Vec<PreparedConversionFactors<F>>: core::marker::Freeze, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Freeze, fgf::field::Elem<F>: core::marker::Freeze
+impl<F> core::marker::Send for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::marker::Send, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Send, alloc::vec::Vec<PreparedConversionFactors<F>>: core::marker::Send, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Send, fgf::field::Elem<F>: core::marker::Send
+impl<F> core::marker::Sync for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::marker::Sync, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Sync, alloc::vec::Vec<PreparedConversionFactors<F>>: core::marker::Sync, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Sync, fgf::field::Elem<F>: core::marker::Sync
+impl<F> core::marker::Unpin for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::marker::Unpin, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::Unpin, alloc::vec::Vec<PreparedConversionFactors<F>>: core::marker::Unpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::Unpin, fgf::field::Elem<F>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::marker::UnsafeUnpin, alloc::vec::Vec<PreparedConversionFactors<F>>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::field::Elem<F>>: core::marker::UnsafeUnpin, fgf::field::Elem<F>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<PreparedConversionFactors<F>>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe, fgf::field::Elem<F>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for butterfly_fft::transform::TransformPlan<F> where FactorTable<F>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::ops::coefficient::Coeff<F>>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<PreparedConversionFactors<F>>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::field::Elem<F>>: core::panic::unwind_safe::UnwindSafe, fgf::field::Elem<F>: core::panic::unwind_safe::UnwindSafe
+pub fn butterfly_fft::backend() -> simdispatch::backend::Backend
+pub fn butterfly_fft::backend_for<F: fgf::field::binary::BinaryField + fgf::field::FieldBuffer>() -> simdispatch::backend::Backend
+# external re-exports
+reexport butterfly_fft::Backend = simdispatch::backend::Backend

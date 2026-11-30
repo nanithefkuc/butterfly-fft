@@ -1,6 +1,6 @@
 #![cfg(feature = "std")]
 
-//! The P4 acceptance scenario, end to end.
+//! Monomial-basis evaluation and interpolation over affine subspaces.
 //!
 //! A consumer holds a polynomial in the **monomial** basis and an
 //! **arbitrary affine subspace** `α + span(δ)` of the field, and wants its
@@ -12,12 +12,16 @@
 //! shares no code with the transform.
 
 use butterfly_fft::basis::{
-    BitBasis, CantorBasis, CoordinateMap, OrderedBasis, monomial_to_novel, novel_to_monomial,
+    BitBasis, CantorBasis, CoordinateMap, OrderedBasis, conversion_scratch_elements,
+    evaluate_bytes_scratch, monomial_to_novel, novel_to_monomial,
 };
-use butterfly_fft::kernel::ButterflyKernels;
 use butterfly_fft::transform::TransformPlan;
-use fgf::field::{Elem, Field};
-use fgf::{Gf8B, Gf16};
+use fgf::binary::{AES, BinaryField, Polynomial, Rijndael16};
+use fgf::extension::Extension;
+use fgf::{Elem, FieldBuffer, FieldElem, FiniteField};
+
+type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
+type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 
 struct Rng(u64);
 
@@ -29,16 +33,16 @@ impl Rng {
         self.0
     }
 
-    fn elem<F: Field>(&mut self) -> F::Elem {
+    fn elem<F: FieldBuffer>(&mut self) -> Elem<F> {
         F::decode(&self.next_u64().to_le_bytes()[..F::BYTES])
     }
 
-    fn elems<F: Field>(&mut self, count: usize) -> Vec<F::Elem> {
+    fn elems<F: FieldBuffer>(&mut self, count: usize) -> Vec<Elem<F>> {
         (0..count).map(|_| self.elem::<F>()).collect()
     }
 }
 
-fn horner<E: Elem>(coefficients: &[E], point: E) -> E {
+fn horner<E: FieldElem>(coefficients: &[E], point: E) -> E {
     coefficients
         .iter()
         .rev()
@@ -50,12 +54,12 @@ fn horner<E: Elem>(coefficients: &[E], point: E) -> E {
 /// A random affine subspace: an independent direction basis of `dimension`
 /// elements plus a shift. Built by picking elements and rejecting dependent
 /// ones, so the directions are genuinely arbitrary — not a bit-basis prefix.
-fn random_subspace<F: ButterflyKernels>(
+fn random_subspace<F: BinaryField + FieldBuffer>(
     rng: &mut Rng,
     dimension: usize,
-) -> (Vec<F::Elem>, F::Elem) {
+) -> (Vec<Elem<F>>, Elem<F>) {
     let map = CoordinateMap::<F>::from_basis(&BitBasis).expect("bit basis is full");
-    let mut directions: Vec<F::Elem> = Vec::new();
+    let mut directions: Vec<Elem<F>> = Vec::new();
     let mut spanned: Vec<u64> = Vec::new();
     while directions.len() < dimension {
         let candidate = rng.elem::<F>();
@@ -84,20 +88,20 @@ fn max_dimension(default: usize) -> usize {
 
 /// **The acceptance scenario.** Evaluate a monomial-basis polynomial over an
 /// arbitrary affine subspace via convert → shifted forward.
-fn evaluate_over_affine_subspace<F: butterfly_fft::kernel::ButterflyKernels>(seed: u64) {
+fn evaluate_over_affine_subspace<F: BinaryField + FieldBuffer>(seed: u64) {
     let mut rng = Rng(seed);
     for dimension in 1..=max_dimension(7) {
         let size = 1 << dimension;
         let (directions, shift) = random_subspace::<F>(&mut rng, dimension);
-        let plan = TransformPlan::<F>::with_shift(size, &directions, shift).unwrap();
+        let plan = TransformPlan::<F>::with_basis_and_shift(size, &directions, shift).unwrap();
 
         // deg < size, in the monomial basis.
         let monomial = rng.elems::<F>(size);
 
         // Convert over the coset's direction basis, then transform.
         let mut values = monomial.clone();
-        monomial_to_novel(&mut values, &plan).unwrap();
-        plan.forward(&mut values).unwrap();
+        monomial_to_novel(&mut values, &plan);
+        plan.forward(&mut values);
 
         for (index, &value) in values.iter().enumerate() {
             let point = plan.point_element(index);
@@ -138,18 +142,18 @@ fn truncated_forward_composes_with_a_shift() {
     for dimension in 1..=max_dimension(6) {
         let size = 1 << dimension;
         let (directions, shift) = random_subspace::<Gf16>(&mut rng, dimension);
-        let plan = TransformPlan::<Gf16>::with_shift(size, &directions, shift).unwrap();
+        let plan = TransformPlan::<Gf16>::with_basis_and_shift(size, &directions, shift).unwrap();
         let row_len = 2;
 
         for active in 1..=size {
             let mut monomial = rng.elems::<Gf16>(size);
-            monomial[active..].fill(<Gf16 as Field>::Elem::ZERO);
+            monomial[active..].fill(Elem::<Gf16>::ZERO);
 
             // Novel coefficients of a polynomial of degree < active occupy
             // exactly the first `active` slots: the novel basis is degree
             // triangular.
             let mut novel = monomial.clone();
-            monomial_to_novel(&mut novel, &plan).unwrap();
+            monomial_to_novel(&mut novel, &plan);
             assert!(
                 novel[active..].iter().all(|value| value.is_zero()),
                 "novel tail not zero for active {active}"
@@ -157,13 +161,12 @@ fn truncated_forward_composes_with_a_shift() {
 
             let mut rows = vec![0u8; size * row_len];
             for (index, &value) in novel.iter().enumerate() {
-                <Gf16 as Field>::encode(&mut rows[index * row_len..][..row_len], value);
+                <Gf16 as FieldBuffer>::encode(&mut rows[index * row_len..][..row_len], value);
             }
-            plan.forward_bytes_truncated_range(&mut rows, row_len, active, 0..size)
-                .unwrap();
+            plan.forward_bytes_truncated_range(&mut rows, row_len, active, 0..size);
 
             for index in 0..size {
-                let value = <Gf16 as Field>::decode(&rows[index * row_len..][..row_len]);
+                let value = <Gf16 as FieldBuffer>::decode(&rows[index * row_len..][..row_len]);
                 assert_eq!(
                     value,
                     horner(&monomial, plan.point_element(index)),
@@ -174,6 +177,101 @@ fn truncated_forward_composes_with_a_shift() {
     }
 }
 
+/// `new_shifted` places the default bit basis in an affine coset; monomial
+/// polynomials still evaluate against Horner there, and the point set is the
+/// shift plus the bit-basis span.
+#[test]
+fn shifted_bit_basis_plan_evaluates_over_its_coset() {
+    fn check<F: BinaryField + FieldBuffer>(seed: u64) {
+        let mut rng = Rng(seed);
+        for dimension in 0..=max_dimension(7) {
+            let size = 1 << dimension;
+            let shift = rng.elem::<F>();
+            let plan = TransformPlan::<F>::new_shifted(size, shift);
+            assert_eq!(plan.shift(), shift);
+
+            let monomial = rng.elems::<F>(size);
+            let mut values = monomial.clone();
+            monomial_to_novel(&mut values, &plan);
+            plan.forward(&mut values);
+            for (index, &value) in values.iter().enumerate() {
+                assert_eq!(
+                    value,
+                    horner(&monomial, plan.point_element(index)),
+                    "{} dimension {dimension} point {index}",
+                    F::NAME
+                );
+            }
+
+            let points = plan.points();
+            assert_eq!(points.len(), size);
+            assert_eq!(points[0], shift);
+            let mut distinct = points;
+            distinct.sort_unstable_by_key(|point| {
+                let mut bytes = [0u8; 8];
+                F::encode(&mut bytes[..F::BYTES], *point);
+                u64::from_le_bytes(bytes)
+            });
+            distinct.dedup();
+            assert_eq!(distinct.len(), size, "coset points are not distinct");
+        }
+    }
+
+    check::<Gf8B>(0x9e37_79b9_7f4a_7c15);
+    check::<Gf16>(0x2545_f491_4f6c_dd1d);
+}
+
+/// `evaluate_bytes_scratch` applies the whole monomial→novel→forward path to
+/// every lane of every row, over an arbitrary affine coset.
+#[test]
+fn byte_evaluation_matches_horner_over_arbitrary_cosets() {
+    fn check<F: BinaryField + FieldBuffer>(seed: u64) {
+        let mut rng = Rng(seed);
+        for dimension in 1..=max_dimension(6) {
+            let size = 1 << dimension;
+            let (directions, shift) = random_subspace::<F>(&mut rng, dimension);
+            let plan = TransformPlan::<F>::with_basis_and_shift(size, &directions, shift).unwrap();
+
+            for lanes in 1..=3 {
+                let row_len = lanes * F::BYTES;
+                let monomial: Vec<Elem<F>> = (0..size * lanes).map(|_| rng.elem::<F>()).collect();
+                let mut rows = vec![0u8; size * row_len];
+                for index in 0..size {
+                    for lane in 0..lanes {
+                        let start = index * row_len + lane * F::BYTES;
+                        F::encode(
+                            &mut rows[start..start + F::BYTES],
+                            monomial[index * lanes + lane],
+                        );
+                    }
+                }
+
+                let mut scratch = vec![0u8; conversion_scratch_elements(size) * row_len];
+                evaluate_bytes_scratch(&mut rows, row_len, &plan, &mut scratch);
+
+                for lane in 0..lanes {
+                    let coefficients: Vec<Elem<F>> = (0..size)
+                        .map(|degree| monomial[degree * lanes + lane])
+                        .collect();
+                    for index in 0..size {
+                        let start = index * row_len + lane * F::BYTES;
+                        let value = F::decode(&rows[start..start + F::BYTES]);
+                        assert_eq!(
+                            value,
+                            horner(&coefficients, plan.point_element(index)),
+                            "{} dimension {dimension} lanes {lanes} point {index} lane {lane}",
+                            F::NAME
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    check::<Gf8B>(0xdead_beef_cafe_f00d);
+    check::<Gf16>(0x0123_4567_89ab_cdef);
+}
+
 /// Interpolation direction: coset evaluations back to monomial coefficients.
 #[test]
 fn coset_interpolation_recovers_monomial_coefficients() {
@@ -181,15 +279,15 @@ fn coset_interpolation_recovers_monomial_coefficients() {
     for dimension in 1..=max_dimension(7) {
         let size = 1 << dimension;
         let (directions, shift) = random_subspace::<Gf16>(&mut rng, dimension);
-        let plan = TransformPlan::<Gf16>::with_shift(size, &directions, shift).unwrap();
+        let plan = TransformPlan::<Gf16>::with_basis_and_shift(size, &directions, shift).unwrap();
 
         let monomial = rng.elems::<Gf16>(size);
         let mut values: Vec<_> = (0..size)
             .map(|index| horner(&monomial, plan.point_element(index)))
             .collect();
 
-        plan.inverse(&mut values).unwrap();
-        novel_to_monomial(&mut values, &plan).unwrap();
+        plan.inverse(&mut values);
+        novel_to_monomial(&mut values, &plan);
         assert_eq!(values, monomial, "dimension {dimension}");
     }
 }
@@ -206,8 +304,8 @@ fn cantor_domain_basis_behaves_like_any_other() {
 
         let monomial = rng.elems::<Gf16>(size);
         let mut values = monomial.clone();
-        monomial_to_novel(&mut values, &plan).unwrap();
-        plan.forward(&mut values).unwrap();
+        monomial_to_novel(&mut values, &plan);
+        plan.forward(&mut values);
         for (index, &value) in values.iter().enumerate() {
             assert_eq!(value, horner(&monomial, plan.point_element(index)));
         }
@@ -221,7 +319,7 @@ fn change_of_basis_matrices_invert() {
     let cantor8 = CantorBasis::<Gf8B>::build().unwrap();
     let map = CoordinateMap::<Gf8B>::from_basis(&cantor8).unwrap();
     for pattern in 0..256u64 {
-        let element = <Gf8B as Field>::decode(&pattern.to_le_bytes()[..1]);
+        let element = <Gf8B as FieldBuffer>::decode(&pattern.to_le_bytes()[..1]);
         assert_eq!(map.to_element(map.to_coordinates(element)), element);
         let coordinates = pattern;
         assert_eq!(map.to_coordinates(map.to_element(coordinates)), coordinates);
@@ -240,7 +338,7 @@ fn change_of_basis_matrices_invert() {
     for _ in 0..256 {
         let element = rng.elem::<Gf16>();
         let coordinates = map.to_coordinates(element);
-        let mut rebuilt = <Gf16 as Field>::Elem::ZERO;
+        let mut rebuilt = Elem::<Gf16>::ZERO;
         for bit in 0..16 {
             if coordinates & (1 << bit) != 0 {
                 rebuilt = rebuilt.add(OrderedBasis::<Gf16>::element(&cantor16, bit));

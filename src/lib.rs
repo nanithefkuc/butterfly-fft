@@ -15,17 +15,16 @@
 // and `Arc`. Written `::alloc::…` at use sites, like every other sysroot
 // path in this crate.
 extern crate alloc;
-mod tuning;
+
+mod error;
+mod kernel;
+mod schedules;
 
 pub mod basis;
-pub mod error;
-pub mod kernel;
 pub mod ntt;
 pub mod transform;
 
 #[cfg(feature = "internals")]
 pub mod internals;
 
-pub use error::{NttError, PlanError, TransformError};
-pub use ntt::NttPlan;
-pub use transform::TransformPlan;
+pub use kernel::{Backend, backend, backend_for};

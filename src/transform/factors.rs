@@ -19,7 +19,8 @@
 
 use ::alloc::{vec, vec::Vec};
 
-use fgf::field::{Elem, Field};
+use fgf::binary::BinaryField;
+use fgf::{Elem, FieldElem};
 
 /// A normalized subspace polynomial, stored as the coefficients of `x^(2^j)`
 /// (low `j` first) plus the inverse of the normalizer `W_k(β_k)`.
@@ -33,7 +34,7 @@ pub(crate) struct NormalizedSubspacePolynomial<E> {
     pub(crate) normalized_coefficients: Vec<E>,
 }
 
-impl<E: Elem> NormalizedSubspacePolynomial<E> {
+impl<E: FieldElem> NormalizedSubspacePolynomial<E> {
     /// Evaluate the normalized polynomial at `value` in `O(log degree)`.
     pub(crate) fn evaluate(&self, value: E) -> E {
         let mut power = value;
@@ -50,7 +51,7 @@ impl<E: Elem> NormalizedSubspacePolynomial<E> {
 /// avoiding needless work generally, this makes Cantor factor-table
 /// construction multiplication-free: all its coefficients and normalizers
 /// are zero or one.
-fn scale<E: Elem>(coefficient: E, value: E) -> E {
+fn scale<E: FieldElem>(coefficient: E, value: E) -> E {
     if coefficient.is_zero() {
         E::ZERO
     } else if coefficient.is_one() {
@@ -61,7 +62,7 @@ fn scale<E: Elem>(coefficient: E, value: E) -> E {
 }
 
 /// Evaluate an unnormalized linearized polynomial at `value`.
-pub(crate) fn evaluate_linearized<E: Elem>(coefficients: &[E], value: E) -> E {
+pub(crate) fn evaluate_linearized<E: FieldElem>(coefficients: &[E], value: E) -> E {
     let mut power = value;
     let mut result = E::ZERO;
     for &coefficient in coefficients {
@@ -74,7 +75,7 @@ pub(crate) fn evaluate_linearized<E: Elem>(coefficients: &[E], value: E) -> E {
 /// The normalized subspace polynomials `W̄_0 … W̄_{n-1}` for the ordered
 /// basis `β_0 … β_{n-1}`, or `None` if the basis elements are linearly
 /// dependent (a zero normalizer).
-pub(crate) fn subspace_polynomials<E: Elem>(
+pub(crate) fn subspace_polynomials<E: FieldElem>(
     basis: &[E],
 ) -> Option<Vec<NormalizedSubspacePolynomial<E>>> {
     let mut result = Vec::with_capacity(basis.len());
@@ -115,7 +116,7 @@ pub(crate) fn subspace_polynomials<E: Elem>(
 /// linearly independent basis (a validated plan guarantees this); a
 /// dependent prefix would hit a zero normalizer and produce a non-monic
 /// result.
-pub(crate) fn monic_subspace_polynomial<E: Elem>(basis: &[E]) -> Vec<E> {
+pub(crate) fn monic_subspace_polynomial<E: FieldElem>(basis: &[E]) -> Vec<E> {
     let mut coefficients = vec![E::ONE]; // W_0(x) = x
     for &basis_element in basis {
         let normalizer = evaluate_linearized(&coefficients, basis_element);
@@ -133,7 +134,7 @@ pub(crate) fn monic_subspace_polynomial<E: Elem>(basis: &[E]) -> Vec<E> {
 /// Fill the twiddle table recursively: node `ν` at depth `dimension` with
 /// coset shift `shift` gets `W̄_dimension(shift)`. The high child shifts the
 /// coset by `β_{dimension-1}`, the basis element splitting this level.
-pub(crate) fn fill_factors<E: Elem>(
+pub(crate) fn fill_factors<E: FieldElem>(
     factors: &mut [E],
     polynomials: &[NormalizedSubspacePolynomial<E>],
     basis: &[E],
@@ -161,27 +162,27 @@ pub(crate) fn fill_factors<E: Elem>(
 /// at `2ν` and `2ν+1`); `derivative_factors[j]` is the formal derivative of
 /// `W̄_j` (a constant, since `W̄_j` is linearized).
 #[derive(Clone, Debug)]
-pub struct FactorTable<F: Field> {
-    pub(crate) factors: Vec<F::Elem>,
-    pub(crate) derivative_factors: Vec<F::Elem>,
+pub struct FactorTable<F: BinaryField> {
+    pub(crate) factors: Vec<Elem<F>>,
+    pub(crate) derivative_factors: Vec<Elem<F>>,
     /// Normalized subspace polynomials retained for coefficient conversion.
-    pub(crate) polynomials: Vec<NormalizedSubspacePolynomial<F::Elem>>,
+    pub(crate) polynomials: Vec<NormalizedSubspacePolynomial<Elem<F>>>,
 }
 
-impl<F: Field> FactorTable<F> {
+impl<F: BinaryField> FactorTable<F> {
     /// Build the table for a `2^log_size` domain over `basis` (at least
     /// `log_size` elements, linearly independent), evaluating over the coset
     /// `shift + V_log_size` (`shift` zero for the plain subspace transform).
     ///
     /// Returns `None` if the basis prefix is linearly dependent.
-    pub(crate) fn build(log_size: usize, basis: &[F::Elem], shift: F::Elem) -> Option<Self> {
+    pub(crate) fn build(log_size: usize, basis: &[Elem<F>], shift: Elem<F>) -> Option<Self> {
         debug_assert!(basis.len() >= log_size);
         let polynomials = subspace_polynomials(&basis[..log_size])?;
         let derivative_factors = polynomials
             .iter()
             .map(|polynomial| polynomial.normalized_coefficients[0])
             .collect();
-        let mut factors = vec![F::Elem::ZERO; 1 << log_size];
+        let mut factors = vec![Elem::<F>::ZERO; 1 << log_size];
         if log_size != 0 {
             fill_factors(&mut factors, &polynomials, basis, 1, log_size, shift);
         }
@@ -193,12 +194,12 @@ impl<F: Field> FactorTable<F> {
     }
 }
 
-impl<F: Field> FactorTable<F> {
+impl<F: BinaryField> FactorTable<F> {
     /// Binary-heap twiddle values; index zero is unused.
     // Reachable only through the `internals` facade.
     #[allow(dead_code)]
     #[must_use]
-    pub fn factors(&self) -> &[F::Elem] {
+    pub fn factors(&self) -> &[Elem<F>] {
         &self.factors
     }
 
@@ -206,38 +207,34 @@ impl<F: Field> FactorTable<F> {
     // Reachable only through the `internals` facade.
     #[allow(dead_code)]
     #[must_use]
-    pub fn derivative_factors(&self) -> &[F::Elem] {
+    pub fn derivative_factors(&self) -> &[Elem<F>] {
         &self.derivative_factors
     }
 }
 
-/// The element whose little-endian byte representation is `1 << index`: the
+/// The element whose presentation index is `1 << index`: the
 /// `index`-th bit-basis element `β_index`.
-pub(crate) fn bit_basis_element<F: Field>(index: usize) -> F::Elem {
-    debug_assert!(index < F::BITS as usize);
-    let mut bytes = [0u8; 8];
-    bytes[index / 8] = 1 << (index % 8);
-    F::decode(&bytes[..F::BYTES])
+pub(crate) fn bit_basis_element<F: BinaryField>(index: usize) -> Elem<F> {
+    debug_assert!(index < F::DEGREE as usize);
+    Elem::<F>::from_index(1u128 << index).expect("bit basis index in range")
 }
 
 /// The first `count` bit-basis elements `β_0 … β_{count-1}`.
-pub(crate) fn bit_basis<F: Field>(count: usize) -> Vec<F::Elem> {
+pub(crate) fn bit_basis<F: BinaryField>(count: usize) -> Vec<Elem<F>> {
     (0..count).map(bit_basis_element::<F>).collect()
 }
 
-/// The field element whose little-endian bytes hold the value `index`:
+/// The field element whose presentation index is `index`:
 /// transform point `index` under the bit basis.
 #[cfg(test)]
-pub(crate) fn element_from_index<F: Field>(index: usize) -> F::Elem {
-    let mut bytes = [0u8; 8];
-    bytes[..F::BYTES].copy_from_slice(&index.to_le_bytes()[..F::BYTES]);
-    F::decode(&bytes[..F::BYTES])
+pub(crate) fn element_from_index<F: BinaryField>(index: usize) -> Elem<F> {
+    Elem::<F>::from_index(index as u128).expect("subspace index in range")
 }
 
 /// The subspace points of `V_k` under the bit basis: elements with bit
 /// pattern `< 2^k`.
 #[cfg(test)]
-pub(crate) fn subspace_points<F: Field>(dimension: usize) -> Vec<F::Elem> {
+pub(crate) fn subspace_points<F: BinaryField>(dimension: usize) -> Vec<Elem<F>> {
     (0..(1usize << dimension))
         .map(element_from_index::<F>)
         .collect()
@@ -246,10 +243,15 @@ pub(crate) fn subspace_points<F: Field>(dimension: usize) -> Vec<F::Elem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fgf::{Gf8B, Gf16};
+    use fgf::binary::{AES, Polynomial, Rijndael16};
+    use fgf::extension::Extension;
+    use fgf::{FieldBuffer, FiniteField};
+
+    type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
+    type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 
     /// Ground truth: `W̄_k` vanishes on every point of `V_k`.
-    fn vanishes_on_subspace<F: Field>() {
+    fn vanishes_on_subspace<F: BinaryField>() {
         for dimension in 1..=5usize {
             let basis = bit_basis::<F>(dimension + 1);
             let polynomials = subspace_polynomials(&basis).unwrap();
@@ -271,7 +273,7 @@ mod tests {
 
     /// Ground truth: the normalizer `W_k(β_k)` is invertible and correctly
     /// recorded, i.e. `W_k(β_k) · normalizer_inverse == 1`.
-    fn normalizer_inverts<F: Field>() {
+    fn normalizer_inverts<F: BinaryField>() {
         for dimension in 1..=6usize {
             let basis = bit_basis::<F>(dimension);
             let polynomials = subspace_polynomials(&basis).unwrap();
@@ -293,8 +295,8 @@ mod tests {
 
     #[test]
     fn bit_basis_elements_are_bit_patterns() {
-        fn check<F: Field>() {
-            for index in 0..F::BITS as usize {
+        fn check<F: BinaryField>() {
+            for index in 0..F::DEGREE as usize {
                 let element = bit_basis_element::<F>(index);
                 assert_eq!(element, element_from_index::<F>(1 << index));
             }
@@ -305,7 +307,7 @@ mod tests {
 
     #[test]
     fn dependent_basis_yields_no_polynomials() {
-        fn check<F: Field>() {
+        fn check<F: BinaryField>() {
             let basis = bit_basis::<F>(2);
             let dependent = [basis[0], basis[0]];
             assert!(subspace_polynomials(&dependent).is_none());
@@ -314,7 +316,7 @@ mod tests {
         check::<Gf16>();
     }
 
-    fn random_element<F: Field>(state: &mut u32) -> F::Elem {
+    fn random_element<F: FieldBuffer>(state: &mut u32) -> Elem<F> {
         *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let mut bytes = [0u8; 8];
         bytes[..F::BYTES].copy_from_slice(&state.to_le_bytes()[..F::BYTES]);
@@ -326,7 +328,7 @@ mod tests {
     /// `W̄_d(s) + W̄_d(s + β_d) == 1` for every shift `s`.
     #[test]
     fn normalized_siblings_differ_by_one() {
-        fn check<F: Field>(state: &mut u32) {
+        fn check<F: BinaryField + FieldBuffer>(state: &mut u32) {
             for dimension in 1..=5usize {
                 let basis = bit_basis::<F>(dimension + 1);
                 let polynomials = subspace_polynomials(&basis).unwrap();
@@ -348,12 +350,12 @@ mod tests {
     /// `W̄_log(shift)`, and children thread the coset shift as expected.
     #[test]
     fn shifted_table_matches_polynomial_evaluations() {
-        fn check<F: Field>() {
+        fn check<F: BinaryField>() {
             let log_size = 4;
             let basis = bit_basis::<F>(log_size);
             let polynomials = subspace_polynomials(&basis).unwrap();
             // The unshifted root twiddle vanishes (zero lies in the subspace).
-            let plain = FactorTable::<F>::build(log_size, &basis, F::Elem::ZERO).unwrap();
+            let plain = FactorTable::<F>::build(log_size, &basis, Elem::<F>::ZERO).unwrap();
             assert!(plain.factors[1].is_zero());
             // An arbitrary coset shift lands at the root and propagates.
             let shift = basis[0].add(basis[2]);

@@ -7,6 +7,79 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- SIMD additive butterfly kernels dispatch for every one-byte degree-8
+  binary field (`Gf8D`, `Polynomial`, `Normal`, `Cantor`, `FanPaar8`, and
+  the other `fgf` byte fields) plus the `Rijndael16` tower, on every tier
+  the byte fields use: GFNI (`VGF2P8AFFINEQB` with a per-coefficient
+  map built from field multiplication) and AVX2/SSSE3 split-nibble tables
+  (#13).
+- The `simd512` feature selects fgf's 64-byte AVX-512 tier for every
+  dispatched fgf call. Butterfly tiers are unchanged (#13).
+- `basis::evaluate_bytes_scratch` composes monomial-to-novel conversion
+  with a forward byte transform, the evaluation counterpart of
+  `interpolate_bytes_scratch` (#15).
+- `NttPlan::with_root` builds an NTT over any `FieldBuffer` prime or
+  extension field from an explicitly supplied primitive root (#15).
+
+### Changed
+
+- **Breaking:** the `fgf` dependency resolves the registry release `=4.1.0` and
+  `simdispatch` the registry release `=0.2.0`, matching every other consumer
+  in the closure, so one `fgf`, one `simdispatch`, and one `Backend` type
+  compile in a graph that also contains the polynomial crates, and the crate
+  adopts `fgf` 4.x's `BinaryField` + `FieldBuffer` markers in place of the
+  removed `ButterflyKernels` trait (#13).
+  Migration: update `fgf`, `simdispatch`, and `archmage` pins together,
+  replace `ButterflyKernels` bounds with
+  `fgf::binary::BinaryField + fgf::FieldBuffer`, and see fgf's
+  [Migrating from 2.x](https://github.com/nanithefkuc/fgf/wiki/Migrating-from-2.x)
+  and [Migrating from 3.x](https://github.com/nanithefkuc/fgf/wiki/Migrating-from-3.x)
+  guides.
+- **Breaking:** the public surface is one path per item (#15). The root
+  `TransformPlan`, `NttPlan`, `pub mod error`, `pub mod kernel`, and
+  `transform::MAX_LOG_SIZE` are gone: import
+  [`transform::TransformPlan`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html),
+  [`ntt::NttPlan`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/struct.NttPlan.html),
+  the error structs from `basis`/`ntt`, and the backend queries
+  `Backend`, `backend`, and `backend_for` from the crate root. The coset
+  constructor `TransformPlan::with_shift` is renamed `new_shifted`, and
+  `with_basis_and_shift` names the variant that also takes a custom basis.
+- **Breaking:** errors follow the umbrella E1–E4 classification (#15). The
+  catch-all `TransformError`, `PlanError`, and `NttError` enums are removed.
+  Runtime preconditions — sizes, row lengths, buffer, scratch, selection,
+  range, and active-prefix geometry — panic before any buffer is touched;
+  the remaining data-dependent outcomes are the single-condition structs
+  `basis::DependentBasisError`, `basis::NoCantorBasisError`, and
+  `ntt::InvalidRootError`. `CoordinateMap` construction returns
+  `Result<_, DependentBasisError>`. Migration: remove matches on the deleted
+  enums; invalid geometry now panics, so validate inputs before calling;
+  match the three error structs where construction can still fail.
+- Byte-row basis conversion prepares each subspace-polynomial dimension's
+  coefficients once at plan construction instead of per row multiply (#16).
+
+### Removed
+
+- The AArch64 NEON butterfly kernels (`kernel/aarch64.rs`) are removed;
+  `AArch64` and WebAssembly hosts run the portable scalar path (#13).
+- The rejected `internals::FourStepPlan` and `internals::FourStepScratch`
+  experimental four-step NTT surface is removed (#13). The stable `NttPlan`
+  schedules cover the supported geometry; downstream experiments own their
+  own scaffolding.
+
+### Fixed
+
+- Padded binary lanes canonicalize after all geometry checks across the
+  additive byte-row walkers and the basis conversions (#14).
+- `derivative_into_bytes` dispatches on `fgf::backend_for::<F>()`,
+  including the `V4x` tier (#14).
+- `derivative_plus_identity_bytes` takes the trivial-factor XOR fast path
+  (#14).
+- `forward_bytes_high_coset_range` handles `size == 2` (#14).
+- `NttPlan::scratch` uses saturating arithmetic for its row-length bound
+  (#14).
+
 ## [1.0.2] - 2026-09-24
 
 ### Changed

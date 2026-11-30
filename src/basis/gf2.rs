@@ -1,29 +1,27 @@
 //! GF(2) linear algebra on field elements viewed as bit vectors.
 //!
-//! Every element of `GF(2^m)` is an `m`-bit vector over GF(2) in its stable
-//! little-endian byte encoding, so change-of-basis and the additive
+//! Every element of `GF(2^m)` is an `m`-bit vector over GF(2), and its
+//! presentation index is exactly its coordinate word, so change-of-basis and the additive
 //! quadratic `x² + x = c` are ordinary linear algebra. `m ≤ 64` for every
 //! field this crate supports, which is what lets a whole vector live in a
 //! `u64` and a whole elimination step be one XOR.
 
 use ::alloc::vec::Vec;
 
-use fgf::field::{Elem, Field};
+use fgf::binary::BinaryField;
+use fgf::{Elem, FieldElem};
 
-/// The element's GF(2) coordinate vector in the bit basis: exactly its
-/// stable little-endian byte encoding, zero-extended.
-pub(crate) fn bits_of<F: Field>(value: F::Elem) -> u64 {
-    debug_assert!(F::BYTES <= 8);
-    let mut bytes = [0u8; 8];
-    F::encode(&mut bytes[..F::BYTES], value);
-    u64::from_le_bytes(bytes)
+/// The element's GF(2) coordinate word: the presentation index of a binary
+/// field element is its coordinate word.
+pub(crate) fn bits_of<F: BinaryField>(value: Elem<F>) -> u64 {
+    debug_assert!(F::DEGREE <= 64);
+    u64::try_from(value.to_index()).expect("binary field index fits u64")
 }
 
 /// Inverse of [`bits_of`].
-pub(crate) fn elem_of<F: Field>(bits: u64) -> F::Elem {
-    debug_assert!(F::BYTES <= 8);
-    let bytes = bits.to_le_bytes();
-    F::decode(&bytes[..F::BYTES])
+pub(crate) fn elem_of<F: BinaryField>(bits: u64) -> Elem<F> {
+    debug_assert!(F::DEGREE <= 64);
+    Elem::<F>::from_index(u128::from(bits)).expect("binary coordinate word in range")
 }
 
 /// A GF(2) linear system in reduced form, solved by XOR elimination.
@@ -78,7 +76,7 @@ impl XorSolver {
 }
 
 /// Whether `elements` are GF(2)-linearly independent.
-pub(crate) fn independent<F: Field>(elements: &[F::Elem]) -> bool {
+pub(crate) fn independent<F: BinaryField>(elements: &[Elem<F>]) -> bool {
     let columns: Vec<u64> = elements.iter().copied().map(bits_of::<F>).collect();
     let solver = XorSolver::new(&columns);
     // Independence ⇔ every column contributed a pivot ⇔ the pivot count
@@ -92,8 +90,8 @@ pub(crate) fn independent<F: Field>(elements: &[F::Elem]) -> bool {
 /// `x ↦ x² + x` is GF(2)-linear in characteristic two (the cross terms
 /// vanish), so this is a linear solve, not a root search. Its kernel is
 /// `{0, 1}`, so solutions come in pairs differing by one.
-pub(crate) fn solve_quadratic<F: Field>(value: F::Elem) -> Option<F::Elem> {
-    let columns: Vec<u64> = (0..F::BITS as usize)
+pub(crate) fn solve_quadratic<F: BinaryField>(value: Elem<F>) -> Option<Elem<F>> {
+    let columns: Vec<u64> = (0..F::DEGREE as usize)
         .map(|bit| {
             let basis_element = elem_of::<F>(1u64 << bit);
             bits_of::<F>(basis_element.square().add(basis_element))
@@ -101,7 +99,7 @@ pub(crate) fn solve_quadratic<F: Field>(value: F::Elem) -> Option<F::Elem> {
         .collect();
     let solution = XorSolver::new(&columns).solve(bits_of::<F>(value))?;
     let root = elem_of::<F>(solution);
-    let sibling = root.add(F::Elem::ONE);
+    let sibling = root.add(Elem::<F>::ONE);
     debug_assert_eq!(root.square().add(root), value);
     Some(if bits_of::<F>(root) <= bits_of::<F>(sibling) {
         root

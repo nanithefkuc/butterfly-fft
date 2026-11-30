@@ -10,78 +10,107 @@
 //!
 //! `butterfly-fft` supports a subset of [`Backend`] (a re-export of
 //! [`simdispatch::Backend`](https://docs.rs/simdispatch)): the
-//! `v3_gfni_crypto` / `v3` / `v2` tiers on x86 and `neon` / `neon_aes` on
-//! `AArch64` GF(2^8) and GF(2^16) butterflies. WebAssembly runs scalar (no
-//! dedicated `wasm128` butterflies), and wider fields always report
-//! [`Backend::Scalar`]. Detection, ordering, and the downgrade-only override
-//! are single-source: `Selection` resolves over [`BUTTERFLY_FFT_TIERS`].
+//! `v3_gfni_crypto` / `v3` / `v2` tiers on x86 for byte fields (degree 8,
+//! one-byte lanes) and the quadratic AES tower (`Rijndael16`). WebAssembly
+//! and wider fields always report [`Backend::Scalar`]. Detection, ordering,
+//! and the downgrade-only override are single-source: `Selection` resolves
+//! over [`BUTTERFLY_FFT_TIERS`].
 //!
 //! The process backend may be downgraded at startup via the one stack-wide
-//! `SIMD_BACKEND` environment variable (`v3_gfni_crypto`, `v3`, `v2`,
-//! `neon_aes`, `neon`, `scalar`), owned by `simdispatch` and shared with fgf.
-//! Requests for a backend the host cannot run are ignored: running vector code
-//! without the instruction set is undefined behaviour, not a configuration
-//! choice.
-//!
-//! On an `AArch64` `PMULL` host this resolves to [`Backend::NeonAes`] (the
-//! tier's `aes` feature proves `PMULL`) even though the butterflies run the
-//! same NEON kernels as the plain [`Backend::Neon`] tier; only the reported
-//! tier label differs.
+//! `SIMD_BACKEND` environment variable (`v4x`, `v3_gfni_crypto`, `v3`, `v2`,
+//! `scalar`), owned by `simdispatch` and shared with fgf. Requests for a
+//! backend the host cannot run are ignored: running vector code without the
+//! instruction set is undefined behaviour, not a configuration choice.
 
 // Every SIMD kernel is a safe `archmage` capability-token function; the crate
 // is `#![deny(unsafe_code)]` and this module owns no unsafe surface.
 
-#[cfg(all(feature = "simd", target_arch = "aarch64"))]
-mod aarch64;
-mod fields;
-mod scalar;
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
 mod x86;
 
+mod scalar;
+
 use ::core::marker::PhantomData;
 
-use fgf::field::{Elem, Field};
-use fgf::kernel::FieldKernels;
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+use fgf::binary::{AES, Polynomial};
+use fgf::binary::{BinaryField, Rijndael16};
+use fgf::extension::Extension;
+use fgf::{Elem, FieldBuffer, FieldElem, FiniteField};
 
 // The backend ladder and the downgrade-only override are owned by
 // `simdispatch` (Level 0); fgf re-exports the same ladder, so `Backend`
-// here and `fgf::kernel::Backend` are the same type.
-pub use fgf::kernel::Backend;
+// here and `fgf::Backend` are the same type.
+pub use fgf::Backend;
 
 // Only the SIMD resolve path consults the environment: a `simd`-less build
 // reports `Scalar`.
 #[cfg(feature = "simd")]
 use simdispatch::Selection;
 // `summon()` is the `SimdToken` trait's capability probe.
-#[cfg(all(
-    feature = "simd",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
 use archmage::SimdToken;
 
+/// The AES-basis GF(2^8) field, the one the GFNI `GF2P8MULB` kernel serves
+/// directly.
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+pub(crate) type Gf8Aes = FiniteField<2, 8, Polynomial<AES>>;
+
+/// The quadratic AES tower, the widest field with dedicated butterflies.
+pub(crate) type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+
+/// Whether `F` is the AES-basis GF(2^8) field.
+///
+/// `Field: 'static` is an fgf guarantee, so the comparison constant-folds
+/// after monomorphization and dispatch costs nothing at steady state.
+#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[inline]
+#[must_use]
+pub(crate) fn is_aes8<F: BinaryField + FieldBuffer>() -> bool {
+    ::core::any::TypeId::of::<F>() == ::core::any::TypeId::of::<Gf8Aes>()
+}
+
+/// Whether `F` is the quadratic AES tower `FiniteField<2, 16,
+/// Extension<Rijndael16, 2>>`.
+#[inline]
+#[must_use]
+pub(crate) fn is_rijndael16<F: BinaryField + FieldBuffer>() -> bool {
+    ::core::any::TypeId::of::<F>() == ::core::any::TypeId::of::<Gf16>()
+}
+
+/// Whether `F` stores one element per byte: a degree-8 row with a one-byte
+/// lane. Every such binary field runs the generic byte kernels, whatever its
+/// polynomial, normal, Cantor, or Fan-Paar presentation.
+///
+/// fgf's sealed `BinaryField` invariant makes packed byte encoding GF(2)-linear
+/// (`decode(a ^ b) = decode(a) + decode(b)`), so the GFNI affine matrix and the
+/// AVX2/SSSE3 nibble tables are exact for every 1-byte degree-8 field.
+#[inline]
+#[must_use]
+pub(crate) fn is_byte_field<F: BinaryField + FieldBuffer>() -> bool {
+    F::DEGREE == 8 && F::BYTES == 1
+}
+
 /// The butterfly tiers compiled into this build, in detection-preference
-/// order. SIMD tiers require `simd` and their target architecture; scalar is
-/// always available. `AArch64` keeps both `NeonAes` and `Neon` so `PMULL`
-/// hosts resolve to the crypto tier rather than silently reporting `Neon`.
-pub const BUTTERFLY_FFT_TIERS: &[Backend] = &[
+/// order. SIMD tiers require `simd` and an x86 target architecture; scalar
+/// is always available.
+// Unread when `simd` is disabled and `backend()` folds to Scalar.
+#[allow(dead_code)]
+pub(crate) const BUTTERFLY_FFT_TIERS: &[Backend] = &[
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     Backend::V3GfniCrypto,
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     Backend::V3,
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     Backend::V2,
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-    Backend::NeonAes,
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-    Backend::Neon,
     Backend::Scalar,
 ];
 
 /// The backend the butterfly kernels run on, resolved once per process.
 ///
-/// `simdispatch::Selection` over [`BUTTERFLY_FFT_TIERS`], adjusted by the one
-/// stack-wide `SIMD_BACKEND` downgrade-only override; detected via the single
-/// `archmage` `summon()` probe.
+/// `simdispatch::Selection` over `BUTTERFLY_FFT_TIERS`, adjusted by the one
+/// stack-wide `SIMD_BACKEND` downgrade-only override; detected through
+/// simdispatch's archmage-rooted probes.
 ///
 /// The `LazyLock` caches the resolve so dispatch never touches the
 /// environment per call — a memoized `simdispatch` selection, not a second
@@ -144,11 +173,6 @@ impl X86Tokens {
     }
 }
 
-/// The NEON capability token, summoned once per process.
-#[cfg(all(feature = "simd", target_arch = "aarch64"))]
-static NEON_TOKEN: ::std::sync::LazyLock<Option<archmage::NeonToken>> =
-    ::std::sync::LazyLock::new(|| archmage::NeonToken::summon());
-
 /// The GFNI proof for the GFNI butterfly kernels.
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
 #[inline]
@@ -176,150 +200,21 @@ fn v2_token() -> archmage::X64V2Token {
         .expect("SSSE3 butterflies reached on a host without the V2 token")
 }
 
-/// The NEON proof for the NEON butterfly kernels.
-#[cfg(all(feature = "simd", target_arch = "aarch64"))]
-#[inline]
-fn neon_token() -> archmage::NeonToken {
-    NEON_TOKEN.expect("NEON butterflies reached on a host without the NEON token")
-}
-
 /// The backend used for field `F`: the cached process backend ([`backend()`],
-/// already resolved and override-adjusted over [`BUTTERFLY_FFT_TIERS`]) narrowed
-/// to the tiers that field's butterfly kernels implement
-/// ([`ButterflyKernels::BUTTERFLY_TIERS`]). Wider fields implement none and
-/// always report [`Backend::Scalar`].
+/// already resolved and override-adjusted over `BUTTERFLY_FFT_TIERS`) for
+/// the fields whose butterflies the SIMD tiers implement — one-byte degree-8
+/// fields and `Rijndael16` — and [`Backend::Scalar`] for every other field.
 ///
 /// The narrowing reads the cached backend rather than re-running `Selection`
 /// on every call, which would touch the environment inside the
 /// steady-state path.
 #[inline]
 #[must_use]
-pub fn backend_for<F: ButterflyKernels>() -> Backend {
-    let resolved = backend();
-    if F::BUTTERFLY_TIERS.contains(&resolved) {
-        resolved
+pub fn backend_for<F: BinaryField + FieldBuffer>() -> Backend {
+    if is_byte_field::<F>() || is_rijndael16::<F>() {
+        backend()
     } else {
         Backend::Scalar
-    }
-}
-
-mod private {
-    pub trait Sealed {}
-}
-
-/// The per-field butterfly kernel contract: which tiers this field's
-/// butterflies implement.
-///
-/// Sealed: `butterfly-fft` implements this for `fgf`'s binary fields, and
-/// the set of fields with dedicated SIMD kernels — GF(2^8) and GF(2^16) —
-/// is fixed by the implementation. Fields without dedicated
-/// kernels inherit the portable scalar backend, which is why every
-/// transform works over every implementor. External code holds this bound
-/// but cannot name the private `TierButterflies` supertrait the per-tier
-/// kernel entries live on.
-#[allow(private_bounds)]
-pub trait ButterflyKernels: FieldKernels + private::Sealed + TierButterflies {
-    /// The tiers this field's butterfly kernels implement, used to narrow
-    /// [`backend_for`]. Only GF(2^8) and GF(2^16) vectorize, so the default
-    /// is scalar-only.
-    const BUTTERFLY_TIERS: &'static [Backend] = &[Backend::Scalar];
-}
-
-/// The per-tier kernel entries, reachable only through the private
-/// supertrait bound: each entry takes the genuine `archmage` capability
-/// token its kernel's instructions require, summoned once and cached by the
-/// dispatch layer ([`X86_TOKENS`], [`NEON_TOKEN`]).
-///
-/// # Preconditions
-///
-/// The byte slices must be equal-length with a whole number of elements.
-pub(crate) trait TierButterflies: Field {
-    /// Fused forward butterfly, AVX2+GFNI kernel.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn fused_forward_gfni(
-        _token: archmage::X64V3GfniCryptoToken,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_forward::<Self>(low, high, coefficient);
-    }
-
-    /// Fused inverse butterfly, AVX2+GFNI kernel.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn fused_inverse_gfni(
-        _token: archmage::X64V3GfniCryptoToken,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_inverse::<Self>(low, high, coefficient);
-    }
-
-    /// Fused forward butterfly, AVX2 kernel.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn fused_forward_avx2(
-        _token: archmage::X64V3Token,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_forward::<Self>(low, high, coefficient);
-    }
-
-    /// Fused inverse butterfly, AVX2 kernel.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn fused_inverse_avx2(
-        _token: archmage::X64V3Token,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_inverse::<Self>(low, high, coefficient);
-    }
-
-    /// Fused forward butterfly, SSSE3 kernel.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn fused_forward_ssse3(
-        _token: archmage::X64V2Token,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_forward::<Self>(low, high, coefficient);
-    }
-
-    /// Fused inverse butterfly, SSSE3 kernel.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn fused_inverse_ssse3(
-        _token: archmage::X64V2Token,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_inverse::<Self>(low, high, coefficient);
-    }
-
-    /// Fused forward butterfly, NEON kernel.
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-    fn fused_forward_neon(
-        _token: archmage::NeonToken,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_forward::<Self>(low, high, coefficient);
-    }
-
-    /// Fused inverse butterfly, NEON kernel.
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-    fn fused_inverse_neon(
-        _token: archmage::NeonToken,
-        low: &mut [u8],
-        high: &mut [u8],
-        coefficient: Self::Elem,
-    ) {
-        scalar::fused_inverse::<Self>(low, high, coefficient);
     }
 }
 
@@ -329,23 +224,23 @@ pub(crate) trait TierButterflies: Field {
 /// whole recursion monomorphizes onto one backend — dispatch happens once
 /// per transform call, never per butterfly. Instantiated only through the
 /// `dispatch_butterfly!` macro; the trait methods are static.
-pub(crate) trait ButterflyBackend<F: TierButterflies> {
+pub(crate) trait ButterflyBackend<F: BinaryField + FieldBuffer> {
     /// `low' = low ⊕ c·high`, `high' = low' ⊕ high` for nonzero `c`.
-    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem);
+    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>);
     /// `high' = high ⊕ low`, `low' = low ⊕ c·high'` for nonzero `c`.
-    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem);
+    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>);
 }
 
 pub(crate) struct ScalarBackend<F>(PhantomData<fn() -> F>);
 
-impl<F: TierButterflies> ButterflyBackend<F> for ScalarBackend<F> {
+impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for ScalarBackend<F> {
     #[inline]
-    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
+    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
         scalar::fused_forward::<F>(low, high, coefficient);
     }
 
     #[inline]
-    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
+    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
         scalar::fused_inverse::<F>(low, high, coefficient);
     }
 }
@@ -354,15 +249,15 @@ impl<F: TierButterflies> ButterflyBackend<F> for ScalarBackend<F> {
 pub(crate) struct GfniBackend<F>(PhantomData<fn() -> F>);
 
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-impl<F: TierButterflies> ButterflyBackend<F> for GfniBackend<F> {
+impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for GfniBackend<F> {
     #[inline]
-    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_forward_gfni(v3_gfni_crypto_token(), low, high, coefficient);
+    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
+        x86::fused_forward_gfni(v3_gfni_crypto_token(), low, high, coefficient);
     }
 
     #[inline]
-    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_inverse_gfni(v3_gfni_crypto_token(), low, high, coefficient);
+    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
+        x86::fused_inverse_gfni(v3_gfni_crypto_token(), low, high, coefficient);
     }
 }
 
@@ -370,15 +265,15 @@ impl<F: TierButterflies> ButterflyBackend<F> for GfniBackend<F> {
 pub(crate) struct Avx2Backend<F>(PhantomData<fn() -> F>);
 
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-impl<F: TierButterflies> ButterflyBackend<F> for Avx2Backend<F> {
+impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx2Backend<F> {
     #[inline]
-    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_forward_avx2(v3_token(), low, high, coefficient);
+    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
+        x86::fused_forward_avx2(v3_token(), low, high, coefficient);
     }
 
     #[inline]
-    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_inverse_avx2(v3_token(), low, high, coefficient);
+    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
+        x86::fused_inverse_avx2(v3_token(), low, high, coefficient);
     }
 }
 
@@ -386,31 +281,15 @@ impl<F: TierButterflies> ButterflyBackend<F> for Avx2Backend<F> {
 pub(crate) struct Ssse3Backend<F>(PhantomData<fn() -> F>);
 
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-impl<F: TierButterflies> ButterflyBackend<F> for Ssse3Backend<F> {
+impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Ssse3Backend<F> {
     #[inline]
-    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_forward_ssse3(v2_token(), low, high, coefficient);
+    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
+        x86::fused_forward_ssse3(v2_token(), low, high, coefficient);
     }
 
     #[inline]
-    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_inverse_ssse3(v2_token(), low, high, coefficient);
-    }
-}
-
-#[cfg(all(feature = "simd", target_arch = "aarch64"))]
-pub(crate) struct NeonBackend<F>(PhantomData<fn() -> F>);
-
-#[cfg(all(feature = "simd", target_arch = "aarch64"))]
-impl<F: TierButterflies> ButterflyBackend<F> for NeonBackend<F> {
-    #[inline]
-    fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_forward_neon(neon_token(), low, high, coefficient);
-    }
-
-    #[inline]
-    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
-        F::fused_inverse_neon(neon_token(), low, high, coefficient);
+    fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
+        x86::fused_inverse_ssse3(v2_token(), low, high, coefficient);
     }
 }
 
@@ -423,12 +302,6 @@ macro_rules! dispatch_butterfly {
         match $crate::kernel::backend_for::<$field>() {
             $crate::kernel::Backend::Scalar => {
                 $function::<$field, $crate::kernel::ScalarBackend<$field>>($($argument),*)
-            }
-            // Both `NeonAes` (AArch64 crypto, PMULL hosts) and `Neon` run the
-            // same NEON butterflies; only the resolved tier label differs.
-            #[cfg(all(feature = "simd", target_arch = "aarch64"))]
-            $crate::kernel::Backend::NeonAes | $crate::kernel::Backend::Neon => {
-                $function::<$field, $crate::kernel::NeonBackend<$field>>($($argument),*)
             }
             #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
             $crate::kernel::Backend::V3GfniCrypto => {
@@ -458,10 +331,10 @@ pub(crate) use dispatch_butterfly;
 /// untouched) and one swaps their roles through two XORs (`low' = low ⊕
 /// high`, `high' = low`).
 #[inline]
-pub(crate) fn fused_forward_backend<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(crate) fn fused_forward_backend<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     low: &mut [u8],
     high: &mut [u8],
-    coefficient: F::Elem,
+    coefficient: Elem<F>,
 ) {
     debug_assert_eq!(low.len(), high.len());
     debug_assert_eq!(low.len() % F::BYTES, 0);
@@ -476,13 +349,13 @@ pub(crate) fn fused_forward_backend<F: ButterflyKernels, B: ButterflyBackend<F>>
 }
 
 /// Fused inverse butterfly on backend `B`, with the same trivial-coefficient
-/// fast paths: zero couples the halves with one XOR and one makes both
-/// outputs equal to `low ⊕ high`.
+/// fast paths: zero couples the halves with one XOR; under one, `low' = high`
+/// and `high' = low ⊕ high`.
 #[inline]
-pub(crate) fn fused_inverse_backend<F: ButterflyKernels, B: ButterflyBackend<F>>(
+pub(crate) fn fused_inverse_backend<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
     low: &mut [u8],
     high: &mut [u8],
-    coefficient: F::Elem,
+    coefficient: Elem<F>,
 ) {
     debug_assert_eq!(low.len(), high.len());
     debug_assert_eq!(low.len() % F::BYTES, 0);
@@ -506,14 +379,24 @@ pub(crate) fn fused_inverse_backend<F: ButterflyKernels, B: ButterflyBackend<F>>
 /// # Panics
 /// Panics if `low` and `high` differ in length or hold a partial trailing
 /// element.
+// Reachable only through the `internals` facade.
+#[allow(dead_code)]
 #[inline]
-pub fn fused_forward<F: ButterflyKernels>(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
+pub fn fused_forward<F: BinaryField + FieldBuffer>(
+    low: &mut [u8],
+    high: &mut [u8],
+    coefficient: Elem<F>,
+) {
     assert_eq!(
         low.len(),
         high.len(),
-        "butterfly halves must have equal length"
+        "fused_forward: butterfly halves must have equal length"
     );
-    assert_eq!(low.len() % F::BYTES, 0, "partial trailing element");
+    assert_eq!(
+        low.len() % F::BYTES,
+        0,
+        "fused_forward: partial trailing element"
+    );
     crate::kernel::dispatch_butterfly!(F, fused_forward_backend(low, high, coefficient));
 }
 
@@ -524,14 +407,24 @@ pub fn fused_forward<F: ButterflyKernels>(low: &mut [u8], high: &mut [u8], coeff
 /// # Panics
 /// Panics if `low` and `high` differ in length or hold a partial trailing
 /// element.
+// Reachable only through the `internals` facade.
+#[allow(dead_code)]
 #[inline]
-pub fn fused_inverse<F: ButterflyKernels>(low: &mut [u8], high: &mut [u8], coefficient: F::Elem) {
+pub fn fused_inverse<F: BinaryField + FieldBuffer>(
+    low: &mut [u8],
+    high: &mut [u8],
+    coefficient: Elem<F>,
+) {
     assert_eq!(
         low.len(),
         high.len(),
-        "butterfly halves must have equal length"
+        "fused_inverse: butterfly halves must have equal length"
     );
-    assert_eq!(low.len() % F::BYTES, 0, "partial trailing element");
+    assert_eq!(
+        low.len() % F::BYTES,
+        0,
+        "fused_inverse: partial trailing element"
+    );
     crate::kernel::dispatch_butterfly!(F, fused_inverse_backend(low, high, coefficient));
 }
 
@@ -539,14 +432,22 @@ pub fn fused_inverse<F: ButterflyKernels>(low: &mut [u8], high: &mut [u8], coeff
 mod tests {
     use super::*;
     use ::alloc::vec::Vec;
-    use fgf::field::{Elem, Field};
-    use fgf::{FanPaar64, Gf8B, Gf16, Gf32};
+    use fgf::binary::{AES, Cantor, Normal, Polynomial, RS, Rijndael32, Rijndael64};
 
-    #[cfg(all(
-        feature = "simd",
-        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    fn direct_kernel_available<F: Field>(backend: Backend, available: bool) -> bool {
+    // The crate names the AES-basis field only where the SIMD kernels that
+    // serve it compile; the scalar reference is exercised in every build.
+    type Gf8Aes = FiniteField<2, 8, Polynomial<AES>>;
+
+    type Gf8Rs = FiniteField<2, 8, Polynomial<RS>>;
+    type Gf8P12D = FiniteField<2, 8, Polynomial<0x12D>>;
+    type Gf8Normal = FiniteField<2, 8, Normal<AES, 0x20>>;
+    type Gf8Cantor = FiniteField<2, 8, Cantor<AES, 0x20>>;
+    type FanPaar8 = FiniteField<2, 8, Extension<fgf::binary::FanPaar8, 2>>;
+    type Gf32 = FiniteField<2, 32, Extension<Rijndael32, 2>>;
+    type FanPaar64 = FiniteField<2, 64, Extension<fgf::binary::FanPaar64, 2>>;
+
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn direct_kernel_available<F: FieldBuffer>(backend: Backend, available: bool) -> bool {
         use ::std::io::Write;
 
         // Write directly: libtest captures print macros on passing tests,
@@ -568,12 +469,15 @@ mod tests {
     }
 
     #[test]
-    // `backend()` and `backend_for::<Gf8B/Gf16>` always land on a tier
-    // the crate implements (or Scalar), never a backend without kernels.
+    // `backend()` and `backend_for` always land on a tier the crate
+    // implements (or Scalar), never a backend without kernels.
     fn resolved_backend_is_in_supported_tiers() {
         assert!(BUTTERFLY_FFT_TIERS.contains(&backend()));
-        assert!(Gf8B::BUTTERFLY_TIERS.contains(&backend_for::<Gf8B>()));
-        assert!(Gf16::BUTTERFLY_TIERS.contains(&backend_for::<Gf16>()));
+        // Byte fields and the AES tower ride the process tier.
+        assert!(BUTTERFLY_FFT_TIERS.contains(&backend_for::<Gf8Aes>()));
+        assert!(BUTTERFLY_FFT_TIERS.contains(&backend_for::<Gf8Rs>()));
+        assert!(BUTTERFLY_FFT_TIERS.contains(&backend_for::<FanPaar8>()));
+        assert!(BUTTERFLY_FFT_TIERS.contains(&backend_for::<Gf16>()));
         // Wider fields have no butterfly kernels: always Scalar.
         assert_eq!(backend_for::<Gf32>(), Backend::Scalar);
         assert_eq!(backend_for::<FanPaar64>(), Backend::Scalar);
@@ -590,6 +494,16 @@ mod tests {
         }
     }
 
+    /// The elements named by raw coordinate words, for any binary field.
+    fn raw_coefficients<F: BinaryField>(values: &[u64]) -> Vec<Elem<F>> {
+        values
+            .iter()
+            .map(|&value| {
+                Elem::<F>::from_index(u128::from(value)).expect("coefficient in field range")
+            })
+            .collect()
+    }
+
     fn pattern(seed: u8, len: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(len);
         let mut x = seed;
@@ -600,13 +514,43 @@ mod tests {
         bytes
     }
 
+    /// Forward then inverse restores every lane's field value, compared as
+    /// decoded elements so the check does not depend on byte canonization.
+    fn roundtrip_matches_values<F: BinaryField + FieldBuffer>(
+        low: &[u8],
+        high: &[u8],
+        coefficient: Elem<F>,
+    ) {
+        let original_low = low.to_vec();
+        let original_high = high.to_vec();
+        let (mut forward_low, mut forward_high) = (original_low.clone(), original_high.clone());
+        scalar::fused_forward::<F>(&mut forward_low, &mut forward_high, coefficient);
+        scalar::fused_inverse::<F>(&mut forward_low, &mut forward_high, coefficient);
+        for ((got, want), (got_high, want_high)) in forward_low
+            .chunks_exact(F::BYTES)
+            .zip(original_low.chunks_exact(F::BYTES))
+            .zip(
+                forward_high
+                    .chunks_exact(F::BYTES)
+                    .zip(original_high.chunks_exact(F::BYTES)),
+            )
+        {
+            assert_eq!(F::decode(got), F::decode(want), "low lane not restored");
+            assert_eq!(
+                F::decode(got_high),
+                F::decode(want_high),
+                "high lane not restored"
+            );
+        }
+    }
+
     /// Byte lengths covering empty, sub-lane, exact-lane, and tailed shapes.
     fn lengths(bytes_per_elem: usize) -> Vec<usize> {
         let elems = [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 65];
         elems.map(|e| e * bytes_per_elem).into_iter().collect()
     }
 
-    fn scalar_roundtrip<F: ButterflyKernels>(coefficients: &[F::Elem]) {
+    fn scalar_roundtrip<F: BinaryField + FieldBuffer>(coefficients: &[Elem<F>]) {
         for &coefficient in coefficients {
             for len in lengths(F::BYTES) {
                 let low = pattern(0x11, len);
@@ -622,34 +566,32 @@ mod tests {
     }
 
     #[test]
-    fn scalar_roundtrip_gf8() {
-        let coefficients = [0x00, 0x01, 0x02, 0x03, 0x53, 0xff].map(fgf::gf8b::Elem::from_raw);
-        scalar_roundtrip::<Gf8B>(&coefficients);
+    fn scalar_roundtrip_aes8_and_rijndael16() {
+        scalar_roundtrip::<Gf8Aes>(&raw_coefficients::<Gf8Aes>(&[
+            0x00, 0x01, 0x02, 0x03, 0x53, 0xff,
+        ]));
+        scalar_roundtrip::<Gf16>(&raw_coefficients::<Gf16>(&[
+            0x0000, 0x0001, 0x0108, 0x9b37, 0xffff,
+        ]));
     }
 
     #[test]
-    fn scalar_roundtrip_gf16() {
-        let coefficients = [0x0000, 0x0001, 0x0108, 0x9b37, 0xffff].map(fgf::gf16::Elem::from_raw);
-        scalar_roundtrip::<Gf16>(&coefficients);
-    }
-
-    #[test]
-    fn scalar_forward_matches_element_math_gf8() {
-        for coefficient in [0x00, 0x01, 0x03, 0xff].map(fgf::gf8b::Elem::from_raw) {
+    fn scalar_forward_matches_element_math_aes8() {
+        for coefficient in raw_coefficients::<Gf8Aes>(&[0x00, 0x01, 0x03, 0xff]) {
             for len in lengths(1) {
                 let low = pattern(0x3d, len);
                 let high = pattern(0xc2, len);
                 let mut expected_low = low.clone();
                 let mut expected_high = high.clone();
                 for (l, h) in expected_low.iter_mut().zip(&mut expected_high) {
-                    let lo = fgf::gf8b::Elem::from_raw(*l);
-                    let hi = fgf::gf8b::Elem::from_raw(*h);
+                    let lo = Elem::<Gf8Aes>::from_index(u128::from(*l)).unwrap();
+                    let hi = Elem::<Gf8Aes>::from_index(u128::from(*h)).unwrap();
                     let new_low = lo.add(coefficient.mul(hi));
-                    *l = new_low.to_raw();
-                    *h = hi.add(new_low).to_raw();
+                    *l = u8::try_from(new_low.to_index()).expect("degree-8 index fits u8");
+                    *h = u8::try_from(hi.add(new_low).to_index()).expect("degree-8 index fits u8");
                 }
                 let (mut low, mut high) = (low, high);
-                scalar::fused_forward::<Gf8B>(&mut low, &mut high, coefficient);
+                scalar::fused_forward::<Gf8Aes>(&mut low, &mut high, coefficient);
                 assert_eq!(low, expected_low);
                 assert_eq!(high, expected_high);
             }
@@ -657,8 +599,8 @@ mod tests {
     }
 
     #[test]
-    fn scalar_forward_matches_element_math_gf16() {
-        for coefficient in [0x0000, 0x0001, 0x0108, 0xbeef].map(fgf::gf16::Elem::from_raw) {
+    fn scalar_forward_matches_element_math_rijndael16() {
+        for coefficient in raw_coefficients::<Gf16>(&[0x0000, 0x0001, 0x0108, 0xbeef]) {
             for len in lengths(2) {
                 let low = pattern(0x3d, len);
                 let high = pattern(0xc2, len);
@@ -669,11 +611,11 @@ mod tests {
                         &mut expected_low[start..start + 2],
                         &mut expected_high[start..start + 2],
                     );
-                    let lo = Gf16::decode(l);
-                    let hi = Gf16::decode(h);
+                    let lo = <Gf16 as FieldBuffer>::decode(l);
+                    let hi = <Gf16 as FieldBuffer>::decode(h);
                     let new_low = lo.add(coefficient.mul(hi));
-                    Gf16::encode(l, new_low);
-                    Gf16::encode(h, hi.add(new_low));
+                    <Gf16 as FieldBuffer>::encode(l, new_low);
+                    <Gf16 as FieldBuffer>::encode(h, hi.add(new_low));
                 }
                 let (mut low, mut high) = (low, high);
                 scalar::fused_forward::<Gf16>(&mut low, &mut high, coefficient);
@@ -685,7 +627,7 @@ mod tests {
 
     #[test]
     fn public_butterflies_roundtrip() {
-        fn check<F: ButterflyKernels>(coefficients: &[F::Elem]) {
+        fn check<F: BinaryField + FieldBuffer>(coefficients: &[Elem<F>]) {
             for &coefficient in coefficients {
                 for len in lengths(F::BYTES) {
                     let low = pattern(0x5b, len);
@@ -699,25 +641,43 @@ mod tests {
                 }
             }
         }
-        check::<Gf8B>(&[0x00, 0x01, 0x53, 0xff].map(fgf::gf8b::Elem::from_raw));
-        check::<Gf16>(&[0x0000, 0x0001, 0x0108, 0x9b37].map(fgf::gf16::Elem::from_raw));
+        let byte_coefficients: &[u64] = &[0x00, 0x01, 0x53, 0xff];
+        check::<Gf8Aes>(&raw_coefficients::<Gf8Aes>(byte_coefficients));
+        check::<Gf8Rs>(&raw_coefficients::<Gf8Rs>(byte_coefficients));
+        check::<Gf8P12D>(&raw_coefficients::<Gf8P12D>(byte_coefficients));
+        check::<Gf8Normal>(&raw_coefficients::<Gf8Normal>(byte_coefficients));
+        check::<Gf8Cantor>(&raw_coefficients::<Gf8Cantor>(byte_coefficients));
+        check::<FanPaar8>(&raw_coefficients::<FanPaar8>(byte_coefficients));
+        check::<Gf16>(&raw_coefficients::<Gf16>(&[0x0000, 0x0001, 0x0108, 0x9b37]));
+        // Fields without dedicated butterflies run the portable kernels.
+        check::<Gf32>(&raw_coefficients::<Gf32>(&[
+            0x0000,
+            0x0001,
+            0x0100_0100,
+            0xffff_ffff,
+        ]));
+        check::<FanPaar64>(&raw_coefficients::<FanPaar64>(&[
+            0,
+            1,
+            0x070f_870d_cd9c_1d88,
+        ]));
     }
 
     #[test]
     fn public_forward_zero_coefficient_is_xor_coupling() {
-        fn check<F: ButterflyKernels>() {
+        fn check<F: BinaryField + FieldBuffer>() {
             for len in lengths(F::BYTES) {
                 let low = pattern(0x77, len);
                 let high = pattern(0x08, len);
                 let expected_high: Vec<u8> = high.iter().zip(&low).map(|(h, l)| h ^ l).collect();
                 let original_low = low.clone();
                 let (mut low, mut high) = (low, high);
-                fused_forward::<F>(&mut low, &mut high, F::Elem::ZERO);
+                fused_forward::<F>(&mut low, &mut high, Elem::<F>::ZERO);
                 assert_eq!(low, original_low, "low must be untouched");
                 assert_eq!(high, expected_high);
             }
         }
-        check::<Gf8B>();
+        check::<Gf8Aes>();
         check::<Gf16>();
     }
 
@@ -726,50 +686,47 @@ mod tests {
     /// and the pair undoes itself.
     #[test]
     fn one_coefficient_fast_paths_match_xor_semantics() {
-        fn check<F: ButterflyKernels>() {
+        fn check<F: BinaryField + FieldBuffer>() {
             for len in lengths(F::BYTES) {
                 let low = pattern(0x5a, len);
                 let high = pattern(0xc3, len);
                 let expected: Vec<u8> = low.iter().zip(&high).map(|(l, h)| l ^ h).collect();
 
                 let mut forward = (low.clone(), high.clone());
-                fused_forward::<F>(&mut forward.0, &mut forward.1, F::Elem::ONE);
+                fused_forward::<F>(&mut forward.0, &mut forward.1, Elem::<F>::ONE);
                 assert_eq!(forward.0, expected, "forward-one low");
                 assert_eq!(forward.1, low, "forward-one high");
 
                 let mut inverse = (low.clone(), high.clone());
-                fused_inverse::<F>(&mut inverse.0, &mut inverse.1, F::Elem::ONE);
+                fused_inverse::<F>(&mut inverse.0, &mut inverse.1, Elem::<F>::ONE);
                 assert_eq!(inverse.0, high, "inverse-one low");
                 assert_eq!(inverse.1, expected, "inverse-one high");
 
                 // The fast paths must still undo each other.
-                fused_inverse::<F>(&mut forward.0, &mut forward.1, F::Elem::ONE);
+                fused_inverse::<F>(&mut forward.0, &mut forward.1, Elem::<F>::ONE);
                 assert_eq!(forward.0, low);
                 assert_eq!(forward.1, high);
 
                 // And agree with the scalar reference at the same coefficient.
                 let (mut reference_low, mut reference_high) = (low.clone(), high.clone());
-                scalar::fused_forward::<F>(&mut reference_low, &mut reference_high, F::Elem::ONE);
+                scalar::fused_forward::<F>(&mut reference_low, &mut reference_high, Elem::<F>::ONE);
                 let (mut fast_low, mut fast_high) = (low.clone(), high.clone());
-                fused_forward::<F>(&mut fast_low, &mut fast_high, F::Elem::ONE);
+                fused_forward::<F>(&mut fast_low, &mut fast_high, Elem::<F>::ONE);
                 assert_eq!(fast_low, reference_low);
                 assert_eq!(fast_high, reference_high);
             }
         }
-        check::<Gf8B>();
+        check::<Gf8Aes>();
         check::<Gf16>();
     }
 
     /// Compare one concrete SIMD backend against the scalar reference in
     /// both directions independently. A round trip is insufficient because
     /// paired forward/inverse errors can cancel.
-    #[cfg(all(
-        feature = "simd",
-        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    fn differential_backend<F: ButterflyKernels, B: ButterflyBackend<F>>(
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn differential_backend<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
         label: &str,
-        coefficients: &[F::Elem],
+        coefficients: &[Elem<F>],
     ) {
         for &coefficient in coefficients {
             for len in lengths(F::BYTES) {
@@ -813,14 +770,14 @@ mod tests {
     /// public fast paths: `fused_forward_backend` intercepts zero and one
     /// before the backend runs, so the ordinary differential loop never
     /// exercises the kernels with them.
-    #[cfg(all(
-        feature = "simd",
-        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    fn differential_backend_trivial_coefficients<F: ButterflyKernels, B: ButterflyBackend<F>>(
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn differential_backend_trivial_coefficients<
+        F: BinaryField + FieldBuffer,
+        B: ButterflyBackend<F>,
+    >(
         label: &str,
     ) {
-        for coefficient in [F::Elem::ZERO, F::Elem::ONE] {
+        for coefficient in [Elem::<F>::ZERO, Elem::<F>::ONE] {
             for len in lengths(F::BYTES) {
                 let low = pattern(0x2e, len);
                 let high = pattern(0xd1, len);
@@ -859,7 +816,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-    fn differential_x86<F: ButterflyKernels>(coefficients: &[F::Elem]) {
+    fn differential_x86<F: BinaryField + FieldBuffer>(coefficients: &[Elem<F>]) {
         if direct_kernel_available::<F>(Backend::V3GfniCrypto, X86_TOKENS.v3_gfni_crypto.is_some())
         {
             differential_backend::<F, GfniBackend<F>>("gfni", coefficients);
@@ -878,111 +835,65 @@ mod tests {
     #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
     #[test]
     fn x86_backends_match_scalar_in_both_directions() {
-        differential_x86::<Gf8B>(&[0x00, 0x01, 0x02, 0x53, 0xff].map(fgf::gf8b::Elem::from_raw));
-        differential_x86::<Gf16>(
-            &[0x0000, 0x0001, 0x0108, 0x9b37, 0xffff].map(fgf::gf16::Elem::from_raw),
-        );
+        let byte_coefficients: &[u64] = &[0x00, 0x01, 0x02, 0x53, 0xff];
+        differential_x86::<Gf8Aes>(&raw_coefficients::<Gf8Aes>(byte_coefficients));
+        differential_x86::<Gf8Rs>(&raw_coefficients::<Gf8Rs>(byte_coefficients));
+        differential_x86::<Gf8P12D>(&raw_coefficients::<Gf8P12D>(byte_coefficients));
+        differential_x86::<Gf8Normal>(&raw_coefficients::<Gf8Normal>(byte_coefficients));
+        differential_x86::<Gf8Cantor>(&raw_coefficients::<Gf8Cantor>(byte_coefficients));
+        differential_x86::<FanPaar8>(&raw_coefficients::<FanPaar8>(byte_coefficients));
+        differential_x86::<Gf16>(&raw_coefficients::<Gf16>(&[
+            0x0000, 0x0001, 0x0108, 0x9b37, 0xffff,
+        ]));
     }
 
-    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    /// The portable scalar kernels stay total over every binary field row,
+    /// not only the byte and `Rijndael16` rows with dedicated butterflies:
+    /// the butterfly body is generic over the byte encoding and works at
+    /// every binary width, including a flat degree-12 polynomial basis.
     #[test]
-    fn neon_backends_match_scalar_in_both_directions() {
-        if !direct_kernel_available::<Gf8B>(Backend::Neon, NEON_TOKEN.is_some()) {
-            return;
+    fn scalar_kernels_roundtrip_wide_binary_fields() {
+        fn check<F: BinaryField + FieldBuffer>(coefficients: &[u64]) {
+            for &coefficient in &raw_coefficients::<F>(coefficients) {
+                for len in lengths(F::BYTES) {
+                    roundtrip_matches_values::<F>(
+                        &pattern(0x9d, len),
+                        &pattern(0xe1, len),
+                        coefficient,
+                    );
+                }
+            }
         }
-        differential_backend::<Gf8B, NeonBackend<Gf8B>>(
-            "neon",
-            &[0x00, 0x01, 0x02, 0x53, 0xff].map(fgf::gf8b::Elem::from_raw),
-        );
-        differential_backend_trivial_coefficients::<Gf8B, NeonBackend<Gf8B>>("neon");
-        direct_kernel_available::<Gf16>(Backend::Neon, true);
-        differential_backend::<Gf16, NeonBackend<Gf16>>(
-            "neon",
-            &[0x0000, 0x0001, 0x0108, 0x9b37, 0xffff].map(fgf::gf16::Elem::from_raw),
-        );
-        differential_backend_trivial_coefficients::<Gf16, NeonBackend<Gf16>>("neon");
+
+        type Gf64 = FiniteField<2, 64, Extension<Rijndael64, 2>>;
+        type Gf12 = FiniteField<2, 12, Polynomial<0x1009>>;
+
+        check::<Gf32>(&[0, 1, 0x0100_0100, 0xffff_ffff]);
+        check::<Gf64>(&[0, 1, 0x070f_870d_cd9c_1d88, u64::MAX]);
+        check::<FanPaar64>(&[0, 1, 0x070f_870d_cd9c_1d88, u64::MAX]);
+        check::<Gf12>(&[0, 1, 0x9b3, 0xfff]);
     }
 
-    /// The tier entries of a field without dedicated butterflies inherit the
-    /// portable scalar kernels: every default body must agree with `scalar`
-    /// in both directions. Cached capability tokens make unsupported entries
-    /// skip explicitly rather than panic, independently of `SIMD_BACKEND`.
-    #[cfg(all(
-        feature = "simd",
-        any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    /// Degree markers stay in sync with the fields the kernels serve.
     #[test]
-    fn kernelless_field_tier_entries_inherit_scalar() {
-        fn entries_match_scalar<F: TierButterflies>(
-            label: &str,
-            coefficient: F::Elem,
-            mut forward: impl FnMut(&mut [u8], &mut [u8], F::Elem),
-            mut inverse: impl FnMut(&mut [u8], &mut [u8], F::Elem),
-        ) {
-            for len in [0usize, 1, 15, 16, 33] {
-                let mut low = pattern(0x91, len * F::BYTES);
-                let mut high = pattern(0x5c, len * F::BYTES);
-                let (mut want_low, mut want_high) = (low.clone(), high.clone());
-                scalar::fused_forward::<F>(&mut want_low, &mut want_high, coefficient);
-                forward(&mut low, &mut high, coefficient);
-                assert_eq!(low, want_low, "{label} forward low at len {len}");
-                assert_eq!(high, want_high, "{label} forward high at len {len}");
-
-                let mut low = pattern(0x91, len * F::BYTES);
-                let mut high = pattern(0x5c, len * F::BYTES);
-                let (mut want_low, mut want_high) = (low.clone(), high.clone());
-                scalar::fused_inverse::<F>(&mut want_low, &mut want_high, coefficient);
-                inverse(&mut low, &mut high, coefficient);
-                assert_eq!(low, want_low, "{label} inverse low at len {len}");
-                assert_eq!(high, want_high, "{label} inverse high at len {len}");
-            }
+    fn field_identities_are_degree_eight_byte_lanes() {
+        fn check<F: BinaryField + FieldBuffer>() {
+            assert_eq!(F::DEGREE, 8);
+            assert_eq!(F::BYTES, 1);
+            assert!(is_byte_field::<F>());
         }
-
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        check::<Gf8Aes>();
+        check::<Gf8Rs>();
+        check::<Gf8P12D>();
+        check::<Gf8Normal>();
+        check::<Gf8Cantor>();
+        check::<FanPaar8>();
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
         {
-            if direct_kernel_available::<Gf32>(
-                Backend::V3GfniCrypto,
-                X86_TOKENS.v3_gfni_crypto.is_some(),
-            ) {
-                let token = v3_gfni_crypto_token();
-                entries_match_scalar::<Gf32>(
-                    "gfni defaults",
-                    <Gf32 as Field>::Elem::ONE,
-                    |low, high, c| Gf32::fused_forward_gfni(token, low, high, c),
-                    |low, high, c| Gf32::fused_inverse_gfni(token, low, high, c),
-                );
-            }
-            if direct_kernel_available::<Gf32>(Backend::V3, X86_TOKENS.v3.is_some()) {
-                let token = v3_token();
-                entries_match_scalar::<Gf32>(
-                    "avx2 defaults",
-                    <Gf32 as Field>::Elem::ZERO,
-                    |low, high, c| Gf32::fused_forward_avx2(token, low, high, c),
-                    |low, high, c| Gf32::fused_inverse_avx2(token, low, high, c),
-                );
-            }
-            if direct_kernel_available::<Gf32>(Backend::V2, X86_TOKENS.v2.is_some()) {
-                let token = v2_token();
-                entries_match_scalar::<Gf32>(
-                    "ssse3 defaults",
-                    <Gf32 as Field>::Elem::ONE,
-                    |low, high, c| Gf32::fused_forward_ssse3(token, low, high, c),
-                    |low, high, c| Gf32::fused_inverse_ssse3(token, low, high, c),
-                );
-            }
+            assert!(is_aes8::<Gf8Aes>());
+            assert!(!is_aes8::<Gf8Rs>());
         }
-
-        #[cfg(target_arch = "aarch64")]
-        {
-            if direct_kernel_available::<Gf32>(Backend::Neon, NEON_TOKEN.is_some()) {
-                let token = neon_token();
-                entries_match_scalar::<Gf32>(
-                    "neon defaults",
-                    <Gf32 as Field>::Elem::ONE,
-                    |low, high, c| Gf32::fused_forward_neon(token, low, high, c),
-                    |low, high, c| Gf32::fused_inverse_neon(token, low, high, c),
-                );
-            }
-        }
+        assert!(is_rijndael16::<Gf16>());
+        assert!(!is_rijndael16::<Gf8Aes>());
     }
 }
