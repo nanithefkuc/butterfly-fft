@@ -201,7 +201,7 @@ x86-64 and x86, and `scalar` elsewhere; `just test-tiers` and `just cover`
 run one process per requested tier. Unsupported upgrades fall back: a green
 forced-tier run is not execution evidence. `tests/backend.rs` prints the
 requested override, the resolved additive backend, per-field backends
-including `Gf8D`, and fgf's own process and per-field backends to stderr,
+including `FiniteField<2, 8, Polynomial<RS>>`, and fgf's own process and per-field backends to stderr,
 and pairs with `BUTTERFLY_FFT_REQUIRE_TIER` to assert that the requested
 tier actually executed, failing the run when the host lacks it or dispatch
 fell back.

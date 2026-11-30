@@ -85,8 +85,8 @@ pub struct TransformPlan<F: BinaryField + FieldBuffer> {
 ///
 /// The butterfly kernels treat field lanes as byte strings and cannot clear
 /// padding bits, so a noncanonical ingress byte pattern would leak into every
-/// output lane. Constant-folds away for full-byte fields (`Gf8B`, `Gf8D`,
-/// `Gf16`, `Gf32`, `Gf64`, `FanPaar8..64`). Must run only after all geometry
+/// output lane. Constant-folds away for full-byte binary fields (such as
+/// degree 8, 16, 32, and 64 fields). Must run only after all geometry
 /// validation passes.
 #[inline]
 pub(crate) fn canonicalize_padded_binary<F: BinaryField + FieldBuffer>(bytes: &mut [u8]) {

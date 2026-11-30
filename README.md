@@ -115,6 +115,14 @@ domains require a primitive root of the requested order.
 | NTT | `Mersenne31` | sizes one and two | `fgf` field kernels |
 | NTT | binary fields | identity only (size one) | portable |
 
+`fgf` 4.x exposes binary fields through `FiniteField<2, N, R>` representations
+rather than short aliases. One-byte degree-8 fields include
+`FiniteField<2, 8, Polynomial<AES>>` (the AES `0x11B` field),
+`FiniteField<2, 8, Polynomial<RS>>` (the Reed–Solomon `0x11D` interop field),
+`FiniteField<2, 8, Normal<_>>`, `FiniteField<2, 8, Cantor<_>>`, and
+`FiniteField<2, 8, Extension<FanPaar8, 2>>`; the `Rijndael16` tower is
+`FiniteField<2, 16, Extension<Rijndael16, 2>>`.
+
 There are no `AArch64` SIMD butterflies: `AArch64` and WebAssembly run the
 portable scalar path.
 
