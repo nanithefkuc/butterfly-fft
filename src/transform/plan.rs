@@ -683,9 +683,8 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             output.fill(0);
 
             let mut count = 0;
-            for level in 0..self.log_size {
+            for (level, &factor) in self.table.derivative_factors.iter().enumerate() {
                 let bit = 1 << level;
-                let factor = self.table.derivative_factors[level];
                 if destination & bit != 0 || factor.is_zero() {
                     continue;
                 }
@@ -799,8 +798,14 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
     }
 
     /// Truncated forward transform: exploits a leading-`active` nonzero
-    /// coefficient prefix (rows `active..size` must be zero on entry) *and*
-    /// restricts output to `range`.
+    /// coefficient prefix and restricts output to `range`.
+    ///
+    /// For `active > 0`, rows `active..size` are treated as implicit zero
+    /// coefficients and are not read as inputs. Rows in `range` and
+    /// intermediate rows outside it may be overwritten during execution.
+    /// For `active == 0`, the represented polynomial is zero: the requested
+    /// rows in `range` are canonicalized in place, and no row outside
+    /// `range` is read.
     ///
     /// Butterflies whose entire high coefficient half lies in the zero
     /// region reduce to a copy with no field multiply, so the padding
@@ -948,8 +953,8 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
     /// basis coefficients from the evaluations in `rows`, using `scratch`
     /// as workspace.
     ///
-    /// Rows `0..active` hold the coefficients on return; rows beyond
-    /// `active` hold undefined intermediate values. Identical to a full
+    /// Rows `0..active` hold the recovered coefficients on return; rows
+    /// `active..size` are neither read nor modified. Identical to a full
     /// inverse when `active == size` (no scratch needed then).
     ///
     /// The evaluations in `rows` must be the forward transform of a
@@ -1027,7 +1032,7 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             .unwrap_or_else(|| panic!("{operation}: buffer length overflowed"));
         assert_eq!(
             got, expected,
-            "{operation}: expected {expected} bytes, got {got}"
+            "{operation}: rows length mismatch: expected {expected} bytes, got {got}"
         );
     }
 

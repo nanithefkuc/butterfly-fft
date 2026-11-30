@@ -7,6 +7,22 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- SIMD additive butterfly kernels dispatch for every one-byte degree-8
+  binary field (`Gf8D`, `Polynomial`, `Normal`, `Cantor`, `FanPaar8`, and
+  the other `fgf` byte fields) plus the `Rijndael16` tower, on every tier
+  the byte fields use: GFNI (`VGF2P8AFFINEQB` with a per-coefficient
+  map built from field multiplication) and AVX2/SSSE3 split-nibble tables
+  (#13).
+- The `simd512` feature selects fgf's 64-byte AVX-512 tier for every
+  dispatched fgf call. Butterfly tiers are unchanged (#13).
+- `basis::evaluate_bytes_scratch` composes monomial-to-novel conversion
+  with a forward byte transform, the evaluation counterpart of
+  `interpolate_bytes_scratch` (#15).
+- `NttPlan::with_root` builds an NTT over any `FieldBuffer` prime or
+  extension field from an explicitly supplied primitive root (#15).
+
 ### Changed
 
 - The `fgf` dependency resolves the registry release `=4.1.0` and
@@ -37,34 +53,16 @@ releases follow [Semantic Versioning](https://semver.org/).
   enums; invalid geometry now panics, so validate inputs before calling;
   match the three error structs where construction can still fail.
 - Byte-row basis conversion prepares each subspace-polynomial dimension's
-  coefficients once at plan construction instead of per row multiply.
-- `BENCHMARKS.md` is an index over per-family pages under `benchmarks/`
-  (multiplicative NTT, additive transforms) with Leopard-RS 1.x, nanors,
-  additive-fft-reed-solomon, and FastECC as competitors.
+  coefficients once at plan construction instead of per row multiply (#16).
 
 ### Removed
 
 - The AArch64 NEON butterfly kernels (`kernel/aarch64.rs`) are removed;
-  `AArch64` and WebAssembly hosts run the portable scalar path.
+  `AArch64` and WebAssembly hosts run the portable scalar path (#13).
 - The rejected `internals::FourStepPlan` and `internals::FourStepScratch`
   experimental four-step NTT surface is removed (#13). The stable `NttPlan`
   schedules cover the supported geometry; downstream experiments own their
   own scaffolding.
-
-### Added
-
-- SIMD additive butterfly kernels dispatch for every one-byte degree-8
-  binary field (`Gf8D`, `Polynomial`, `Normal`, `Cantor`, `FanPaar8`, and
-  the other `fgf` byte fields) plus the `Rijndael16` tower, on every tier
-  the byte fields use: GFNI (`VGF2P8AFFINEQB` with a per-coefficient
-  map built from field multiplication) and AVX2/SSSE3 split-nibble tables.
-- The `simd512` feature selects fgf's 64-byte AVX-512 tier for every
-  dispatched fgf call. Butterfly tiers are unchanged.
-- `basis::evaluate_bytes_scratch` composes monomial-to-novel conversion
-  with a forward byte transform, the evaluation counterpart of
-  `interpolate_bytes_scratch`.
-- `NttPlan::with_root` builds an NTT over any `FieldBuffer` prime or
-  extension field from an explicitly supplied primitive root.
 
 ### Fixed
 

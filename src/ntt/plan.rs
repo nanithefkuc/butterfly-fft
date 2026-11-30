@@ -10,8 +10,7 @@ use crate::transform::MAX_LOG_SIZE as TABLE_LOG_CAP;
 
 /// Row-length boundary between batched and packed execution for fields with
 /// vector elementwise kernels. Shorter rows use lane-tiled twiddles; wider
-/// rows use the packed operation's broadcast multiply. Public execution
-/// measurements are recorded under "Multiplicative NTT" in `BENCHMARKS.md`.
+/// rows use broadcast per-pair multiplies.
 const BATCHED_ROW_MAX: usize = 128;
 
 /// Region bytes — lane-tiled twiddles and their product with the high
@@ -47,7 +46,7 @@ pub struct NttScratch {
 /// Construction resolves the root of unity, the bit-reversal permutation,
 /// every stage's twiddle powers in both directions, and the `n^-1` inverse
 /// scale. Execution performs butterflies without allocation or coefficient
-/// preparation. Experimental decompositions are prepared separately.
+/// preparation.
 ///
 /// See the [module documentation][crate::ntt] for the transform convention and
 /// the fields that admit a domain.
@@ -55,8 +54,6 @@ pub struct NttScratch {
 pub struct NttPlan<F: FieldBuffer> {
     /// Number of transform points.
     size: usize,
-    /// `log2(size)`; also the number of butterfly stages.
-    log_size: usize,
     /// Primitive `size`-th root of unity used by the forward transform.
     root: Elem<F>,
     /// `permutation[i]` is `i` with its `log_size` low bits reversed.
@@ -164,7 +161,7 @@ fn validate_scratch<F: FieldBuffer>(
         .unwrap_or_else(|| panic!("{operation}: buffer length overflowed"));
     assert_eq!(
         buffer_bytes, expected,
-        "{operation}: expected {expected} bytes, got {buffer_bytes}"
+        "{operation}: rows length mismatch: expected {expected} bytes, got {buffer_bytes}"
     );
     assert_eq!(
         scratch.element_bytes,
@@ -283,7 +280,6 @@ impl<F: FieldBuffer> NttPlan<F> {
 
         Self {
             size,
-            log_size,
             root,
             permutation,
             stage_offsets,
@@ -390,15 +386,9 @@ impl<F: FieldBuffer> NttPlan<F> {
     ) {
         self.permute(rows, row_len);
         // The schedule is a pure function of the row geometry and the
-        // resolved backend. Fields without vector elementwise kernels run
-        // the fused register form at every row width — on scalar hosts the
-        // region passes would ride the same scalar body through four
-        // dispatches per run. Fields with vector kernels run the batched
-        // region form below `BATCHED_ROW_MAX`, where the campaign shows it
-        // ahead of both other schedules at every measured row width,
-        // including sub-vector rows; at and above the bound the packed
-        // op-call form keeps the wide rows, where its broadcast multiply
-        // reads no twiddle stream and wins.
+        // resolved backend. Scalar backends run the fused register form at
+        // every row width. Vector backends run batched region passes below
+        // `BATCHED_ROW_MAX` and per-pair packed ops at or above it.
         if fgf::backend_for::<F>() == Backend::Scalar {
             self.butterflies_fused(rows, row_len, twiddles);
         } else if row_len < BATCHED_ROW_MAX {
@@ -427,9 +417,8 @@ impl<F: FieldBuffer> NttPlan<F> {
     /// canonical element, so the invariant holds stage after stage. Geometry
     /// is established by [`NttPlan::validate`].
     fn butterflies_fused(&self, rows: &mut [u8], row_len: usize, twiddles: &[Coeff<F>]) {
-        for stage in 0..self.log_size {
+        for (stage, &base) in self.stage_offsets.iter().enumerate() {
             let half = 1usize << stage;
-            let base = self.stage_offsets[stage];
             butterfly_stage_fused::<F>(rows, row_len, half, &twiddles[base..base + half]);
         }
     }
@@ -445,9 +434,8 @@ impl<F: FieldBuffer> NttPlan<F> {
         scratch: &mut NttScratch,
     ) {
         let temp = &mut scratch.row[..row_len];
-        for stage in 0..self.log_size {
+        for (stage, &base) in self.stage_offsets.iter().enumerate() {
             let half = 1usize << stage;
-            let base = self.stage_offsets[stage];
             let half_bytes = half * row_len;
             for block in rows.chunks_exact_mut(half_bytes * 2) {
                 let (lows, highs) = block.split_at_mut(half_bytes);
@@ -489,9 +477,8 @@ impl<F: FieldBuffer> NttPlan<F> {
         twiddles: &[Coeff<F>],
         scratch: &mut NttScratch,
     ) {
-        for stage in 0..self.log_size {
+        for (stage, &base) in self.stage_offsets.iter().enumerate() {
             let half = 1usize << stage;
-            let base = self.stage_offsets[stage];
             let half_bytes = half * row_len;
             if half_bytes < batched_region_min_bytes::<F>() {
                 butterfly_stage_fused::<F>(rows, row_len, half, &twiddles[base..base + half]);
@@ -658,11 +645,8 @@ fn butterfly_stage_fused<F: FieldBuffer>(
     }
 }
 
-/// Conservative minimum block-half bytes at which the batched schedule
-/// runs its region passes instead of the in-register fused butterfly: the
-/// vector multiply floor with a two-element add/sub floor beside it,
-/// unmeasured until the campaign behind the "NTT fused butterflies" record
-/// covers this schedule.
+/// Minimum block-half byte width at which the batched schedule runs region
+/// passes instead of the fused stage butterfly.
 #[inline]
 fn batched_region_min_bytes<F: FieldBuffer>() -> usize {
     32usize.max(F::BYTES * 2)
