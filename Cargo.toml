@@ -35,7 +35,7 @@ simd = ["std", "fgf/simd", "dep:archmage"]
 # the NTT packed and batched vector paths plus the additive byte-row paths
 # (basis conversion, derivative gather, XOR), which call `fgf::ops` directly.
 # Whether any single operation runs wider code is fgf's geometry-gated
-# dispatch decision (for example the Gf16 gather stays on its blocked
+# dispatch decision (for example the Rijndael16 gather stays on its blocked
 # 256-bit kernel on `V4x`); this feature only selects the tier.
 # The butterfly tiers are unchanged: no AVX-512 butterfly arms exist, so
 # `BUTTERFLY_FFT_TIERS` still excludes `V4x` and butterfly dispatch narrows

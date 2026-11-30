@@ -7,11 +7,16 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
 ### Added
 
 - SIMD additive butterfly kernels dispatch for every one-byte degree-8
-  binary field (`Gf8D`, `Polynomial`, `Normal`, `Cantor`, `FanPaar8`, and
-  the other `fgf` byte fields) plus the `Rijndael16` tower, on every tier
+  binary field (`FiniteField<2, 8, Polynomial<AES>>`,
+  `FiniteField<2, 8, Polynomial<RS>>`, `FiniteField<2, 8, Normal<_>>`,
+  `FiniteField<2, 8, Cantor<_>>`, `FiniteField<2, 8, Extension<FanPaar8, 2>>`,
+  and the other one-byte `BinaryField + FieldBuffer` types) plus the
+  `Rijndael16` tower, on every tier
   the byte fields use: GFNI (`VGF2P8AFFINEQB` with a per-coefficient
   map built from field multiplication) and AVX2/SSSE3 split-nibble tables
   (#13).
