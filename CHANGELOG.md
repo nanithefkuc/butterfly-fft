@@ -7,6 +7,13 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-02
+
+### Changed
+
+- Pin `fgf = "=4.2.0"`. Consumers with a direct `fgf` dependency must match
+  that pin. [#25](https://github.com/nanithefkuc/butterfly-fft/issues/25).
+
 ## [2.0.0] - 2026-11-30
 
 ### Added
