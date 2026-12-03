@@ -194,7 +194,7 @@ kernels: AArch64, WebAssembly, and wider fields report `Backend::Scalar`.
 kernels reach it through `simd512`; no AVX-512 butterfly arm exists.
 
 `Cargo.toml` pins `simdispatch = "=0.2.0"` and `archmage = "=0.9.29"` —
-the exact releases `fgf = "=4.2.0"` resolves — so one `simdispatch`, one
+the exact releases `fgf = "=4.2.1"` resolves — so one `simdispatch`, one
 `archmage`, and one `Backend` type compile in any closure that also
 contains `fgf`. `crate.just` declares `v4x v3_gfni_crypto v3 v2 scalar` on
 x86-64 and x86, and `scalar` elsewhere; `just test-tiers` and `just cover`
