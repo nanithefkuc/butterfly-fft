@@ -7,6 +7,13 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-03
+
+### Changed
+
+- Pin `fgf = "=4.2.1"`. Consumers with a direct `fgf` dependency must match
+  that pin.
+
 ## [2.0.1] - 2026-12-02
 
 ### Changed
