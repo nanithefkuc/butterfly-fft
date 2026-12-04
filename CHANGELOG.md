@@ -7,6 +7,13 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-04
+
+### Changed
+
+- Pin `fgf = "=4.3.0"`. Consumers with a direct `fgf` dependency must match
+  that pin.
+
 ## [2.0.2] - 2026-12-03
 
 ### Changed
@@ -321,3 +328,10 @@ that the package has been published.
   and decoder-equivalent `c + D(c)` are now separate persistent-buffer series;
   the prior comparison mislabeled Leopard's in-place augmented derivative as
   an exact derivative and biased cache setup toward its single buffer.
+
+[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.2...HEAD
+[2.0.3]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.2...v2.0.3
+[2.0.2]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.1...v2.0.2
+[2.0.1]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.0...v2.0.1
+[2.0.0]: https://github.com/nanithefkuc/butterfly-fft/compare/v1.0.0...v2.0.0
+[1.0.0]: https://github.com/nanithefkuc/butterfly-fft/releases/tag/v1.0.0
