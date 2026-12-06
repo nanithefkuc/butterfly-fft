@@ -66,9 +66,13 @@ pub struct TransformPlan<F: BinaryField + FieldBuffer> {
     /// Derivative factors resolved once into fgf's selected backend form.
     prepared_derivative_factors: Vec<Coeff<F>>,
     /// Per-dimension conversion factors for the byte-row basis-conversion
-    /// nodes, resolved once into fgf's selected backend form. Entry
-    /// `dimension` holds `normalized_subspace_polynomial(dimension)` as
-    /// prepared coefficients alongside its leading inverse.
+    /// nodes, resolved into fgf's selected backend form. Entry `dimension`
+    /// holds `normalized_subspace_polynomial(dimension)` as prepared
+    /// coefficients alongside its leading inverse. Under `std` they are
+    /// prepared on first use; without `std`, at construction.
+    #[cfg(feature = "std")]
+    conversion_factors: ::std::sync::OnceLock<Vec<PreparedConversionFactors<F>>>,
+    #[cfg(not(feature = "std"))]
     prepared_conversion_factors: Vec<PreparedConversionFactors<F>>,
     /// Whether every derivative factor is zero or one, letting the byte
     /// derivative sweep run on plain XORs (true for the Cantor basis).
@@ -222,6 +226,28 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         Self::from_parts(size, log_size, table, basis, shift)
     }
 
+    /// Resolve the per-dimension conversion factors from the factor table.
+    fn build_conversion_factors(
+        table: &FactorTable<F>,
+    ) -> ::alloc::vec::Vec<PreparedConversionFactors<F>> {
+        table
+            .polynomials
+            .iter()
+            .map(|polynomial| {
+                let leading = polynomial.normalized_coefficients
+                    [polynomial.normalized_coefficients.len() - 1];
+                PreparedConversionFactors {
+                    terms: polynomial
+                        .normalized_coefficients
+                        .iter()
+                        .copied()
+                        .map(Coeff::<F>::new)
+                        .collect(),
+                    leading_inverse: Coeff::<F>::new(leading.inv()),
+                }
+            })
+            .collect()
+    }
     fn from_parts(
         size: usize,
         log_size: usize,
@@ -238,28 +264,16 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         let derivative_factors_trivial = prepared_derivative_factors
             .iter()
             .all(|factor| factor.value().is_zero() || factor.value().is_one());
-        let prepared_conversion_factors = table
-            .polynomials
-            .iter()
-            .map(|polynomial| {
-                let leading = polynomial.normalized_coefficients
-                    [polynomial.normalized_coefficients.len() - 1];
-                PreparedConversionFactors {
-                    terms: polynomial
-                        .normalized_coefficients
-                        .iter()
-                        .copied()
-                        .map(Coeff::<F>::new)
-                        .collect(),
-                    leading_inverse: Coeff::<F>::new(leading.inv()),
-                }
-            })
-            .collect();
+        #[cfg(not(feature = "std"))]
+        let prepared_conversion_factors = Self::build_conversion_factors(&table);
         Self {
             size,
             log_size,
             table,
             prepared_derivative_factors,
+            #[cfg(feature = "std")]
+            conversion_factors: ::std::sync::OnceLock::new(),
+            #[cfg(not(feature = "std"))]
             prepared_conversion_factors,
             derivative_factors_trivial,
             basis,
@@ -322,11 +336,25 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
     }
 
     /// Prepared conversion factors for one subspace-polynomial dimension.
+    ///
+    /// Under `std` the factors are prepared on first use; without `std` they
+    /// are prepared at construction. Either way a plan that never runs a
+    /// conversion transform never pays for them, and a prepared plan never
+    /// re-prepares them.
     pub(crate) fn prepared_conversion_factors(
         &self,
         dimension: usize,
     ) -> &PreparedConversionFactors<F> {
-        &self.prepared_conversion_factors[dimension]
+        #[cfg(feature = "std")]
+        {
+            &self
+                .conversion_factors
+                .get_or_init(|| Self::build_conversion_factors(&self.table))[dimension]
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            &self.prepared_conversion_factors[dimension]
+        }
     }
 
     /// The plan's twiddle and derivative tables.

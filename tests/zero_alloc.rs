@@ -96,6 +96,11 @@ fn check_field<F: fgf::binary::BinaryField + FieldBuffer>(log_size: usize, row_l
     // arming, so what is measured is the transform itself.
     plan.forward_bytes(&mut rows, row_len);
     plan.inverse_bytes(&mut rows, row_len);
+    novel_to_monomial_scratch(&mut values, &plan, &mut conversion_scratch);
+    monomial_to_novel_scratch(&mut values, &plan, &mut conversion_scratch);
+    novel_to_monomial_bytes_scratch(&mut rows, row_len, &plan, &mut conversion_byte_scratch);
+    monomial_to_novel_bytes_scratch(&mut rows, row_len, &plan, &mut conversion_byte_scratch);
+    evaluate_bytes_scratch(&mut rows, row_len, &plan, &mut conversion_byte_scratch);
 
     let allocations = count_allocations(|| {
         plan.forward_bytes(&mut rows, row_len);
@@ -158,6 +163,7 @@ fn check_restricted<F: fgf::binary::BinaryField + FieldBuffer>(size: usize, row_
     let mut inverse_scratch =
         vec![0u8; plan.inverse_bytes_truncated_scratch_rows(active) * row_len];
     let mut conversion_scratch = vec![0u8; conversion_scratch_elements(size) * row_len];
+    interpolate_bytes_scratch(&mut rows, row_len, &plan, &mut conversion_scratch);
     let selected = [0, size / 2, size - 1];
 
     let allocations = count_allocations(|| {
