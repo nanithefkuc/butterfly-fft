@@ -543,7 +543,7 @@ pub(super) fn inverse_bytes_truncated_node<F: BinaryField + FieldBuffer, B: Butt
 /// cache-resident, which is the deficit the full-row passes pay on long rows.
 /// The budget is the gathered-strip size selected by the strip-width
 /// measurement recorded with the issue.
-const BLOCKED_SCRATCH_BYTES: usize = 32 * 1024;
+const BLOCKED_SCRATCH_BYTES: usize = 48 * 1024;
 
 /// Strip width (bytes) below which the blocked walk's gather/scatter copies
 /// and per-strip walk setup outweigh the L1 residency gain.
