@@ -136,3 +136,45 @@ pub fn ntt_forward_batched<F: FieldBuffer>(
 ) {
     plan.forward_batched(rows, row_len, scratch);
 }
+
+/// Column-blocked additive forward walk at a forced strip width.
+///
+/// Exposes the column-blocked execution schedule for benchmark measurements.
+/// The output and geometry contract is the same as
+/// [`TransformPlan::forward_bytes`]; `scratch` must hold at least
+/// `plan.size() * strip_width` bytes.
+///
+/// # Panics
+/// As [`TransformPlan::forward_bytes`].
+// Reachable only through the `internals` facade.
+#[allow(dead_code)]
+pub fn afft_forward_bytes_blocked_strip<F: BinaryField + FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    plan: &TransformPlan<F>,
+    strip_width: usize,
+    scratch: &mut [u8],
+) {
+    plan.forward_bytes_blocked_strip(rows, row_len, strip_width, scratch);
+}
+
+/// Column-blocked additive inverse walk at a forced strip width.
+///
+/// Exposes the column-blocked execution schedule for benchmark measurements.
+/// The output and geometry contract is the same as
+/// [`TransformPlan::inverse_bytes`]; `scratch` must hold at least
+/// `plan.size() * strip_width` bytes.
+///
+/// # Panics
+/// As [`TransformPlan::inverse_bytes`].
+// Reachable only through the `internals` facade.
+#[allow(dead_code)]
+pub fn afft_inverse_bytes_blocked_strip<F: BinaryField + FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    plan: &TransformPlan<F>,
+    strip_width: usize,
+    scratch: &mut [u8],
+) {
+    plan.inverse_bytes_blocked_strip(rows, row_len, strip_width, scratch);
+}

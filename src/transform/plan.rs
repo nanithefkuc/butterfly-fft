@@ -9,9 +9,11 @@ use fgf::{Backend, Elem, FieldBuffer, FieldElem};
 
 use super::factors::{self, FactorTable};
 use super::walk::{
-    derivative_into_bytes_overwrite_node, forward_bytes_node, forward_bytes_range_node,
+    blocked_strip_width, derivative_into_bytes_overwrite_node, forward_bytes_blocked,
+    forward_bytes_blocked_with_scratch, forward_bytes_node, forward_bytes_range_node,
     forward_bytes_selected_node, forward_bytes_truncated_range_node, forward_node,
-    inverse_bytes_node, inverse_bytes_truncated_node, inverse_node,
+    inverse_bytes_blocked, inverse_bytes_blocked_with_scratch, inverse_bytes_node,
+    inverse_bytes_truncated_node, inverse_node,
 };
 use crate::error::DependentBasisError;
 
@@ -444,10 +446,23 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         self.check_len_bytes("TransformPlan::forward_bytes", rows.len(), row_len);
         canonicalize_padded_binary::<F>(rows);
         if self.log_size != 0 {
-            crate::kernel::dispatch_butterfly!(
-                F,
-                forward_bytes_node(rows, &self.table.factors, 1, self.log_size)
-            );
+            if let Some(strip_width) = blocked_strip_width::<F>(self.size, row_len) {
+                crate::kernel::dispatch_butterfly!(
+                    F,
+                    forward_bytes_blocked(
+                        rows,
+                        row_len,
+                        &self.table.factors,
+                        self.log_size,
+                        strip_width
+                    )
+                );
+            } else {
+                crate::kernel::dispatch_butterfly!(
+                    F,
+                    forward_bytes_node(rows, &self.table.factors, 1, self.log_size)
+                );
+            }
         }
     }
 
@@ -459,9 +474,86 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         self.check_len_bytes("TransformPlan::inverse_bytes", rows.len(), row_len);
         canonicalize_padded_binary::<F>(rows);
         if self.log_size != 0 {
+            if let Some(strip_width) = blocked_strip_width::<F>(self.size, row_len) {
+                crate::kernel::dispatch_butterfly!(
+                    F,
+                    inverse_bytes_blocked(
+                        rows,
+                        row_len,
+                        &self.table.factors,
+                        self.log_size,
+                        strip_width
+                    )
+                );
+            } else {
+                crate::kernel::dispatch_butterfly!(
+                    F,
+                    inverse_bytes_node(rows, &self.table.factors, 1, self.log_size)
+                );
+            }
+        }
+    }
+
+    /// Column-blocked forward walk at a forced strip width.
+    ///
+    /// Bypasses [`TransformPlan::forward_bytes`]'s strip-width selection for
+    /// schedule measurement; the output and geometry contract is identical.
+    /// `scratch` must hold at least `size * strip_width` bytes.
+    ///
+    /// # Panics
+    /// As [`TransformPlan::forward_bytes`].
+    pub(crate) fn forward_bytes_blocked_strip(
+        &self,
+        rows: &mut [u8],
+        row_len: usize,
+        strip_width: usize,
+        scratch: &mut [u8],
+    ) {
+        self.check_len_bytes("TransformPlan::forward_bytes", rows.len(), row_len);
+        canonicalize_padded_binary::<F>(rows);
+        if self.log_size != 0 {
             crate::kernel::dispatch_butterfly!(
                 F,
-                inverse_bytes_node(rows, &self.table.factors, 1, self.log_size)
+                forward_bytes_blocked_with_scratch(
+                    rows,
+                    row_len,
+                    &self.table.factors,
+                    self.log_size,
+                    strip_width,
+                    scratch
+                )
+            );
+        }
+    }
+
+    /// Column-blocked inverse walk at a forced strip width.
+    ///
+    /// Bypasses [`TransformPlan::inverse_bytes`]'s strip-width selection for
+    /// schedule measurement; the output and geometry contract is identical.
+    /// `scratch` must hold at least `size * strip_width` bytes.
+    ///
+    /// # Panics
+    /// As [`TransformPlan::inverse_bytes`].
+    pub(crate) fn inverse_bytes_blocked_strip(
+        &self,
+        rows: &mut [u8],
+        row_len: usize,
+        strip_width: usize,
+        scratch: &mut [u8],
+    ) {
+        self.check_len_bytes("TransformPlan::inverse_bytes", rows.len(), row_len);
+        canonicalize_padded_binary::<F>(rows);
+        if self.log_size != 0 {
+            crate::kernel::dispatch_butterfly!(
+                F,
+                inverse_bytes_blocked_with_scratch(
+                    rows,
+                    row_len,
+                    &self.table.factors,
+                    self.log_size,
+                    strip_width,
+                    scratch
+                )
             );
         }
     }

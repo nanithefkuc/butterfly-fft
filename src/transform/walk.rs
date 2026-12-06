@@ -529,3 +529,169 @@ pub(super) fn inverse_bytes_truncated_node<F: BinaryField + FieldBuffer, B: Butt
         factor,
     );
 }
+
+// ---------------------------------------------------------------------------
+// Column-blocked walk for long rows
+// ---------------------------------------------------------------------------
+
+/// Stack scratch budget (bytes) for the column-blocked walk.
+///
+/// The blocked walk gathers one column strip — every row's strip at the
+/// current column offset, packed contiguously — into this scratch, transforms
+/// it with the ordinary walkers, and scatters it back. A gathered strip that
+/// stays within the L1D budget keeps the whole multi-layer recursion
+/// cache-resident, which is the deficit the full-row passes pay on long rows.
+/// The budget is the gathered-strip size selected by the strip-width
+/// measurement recorded with the issue.
+const BLOCKED_SCRATCH_BYTES: usize = 32 * 1024;
+
+/// Strip width (bytes) below which the blocked walk's gather/scatter copies
+/// and per-strip walk setup outweigh the L1 residency gain.
+const BLOCKED_MIN_STRIP_BYTES: usize = 64;
+
+/// The column-strip width for the blocked walk over `size` rows of `row_len`
+/// bytes, or `None` when the blocked walk does not apply.
+///
+/// The full-row passes are replaced only when their working set
+/// (`size * row_len`) exceeds [`BLOCKED_SCRATCH_BYTES`], the gathered strip
+/// fits the budget, and the width is a whole number of field elements no
+/// smaller than [`BLOCKED_MIN_STRIP_BYTES`].
+pub(crate) fn blocked_strip_width<F: BinaryField + FieldBuffer>(
+    size: usize,
+    row_len: usize,
+) -> Option<usize> {
+    let total = size.checked_mul(row_len)?;
+    if total <= BLOCKED_SCRATCH_BYTES {
+        return None;
+    }
+    let max_width = BLOCKED_SCRATCH_BYTES / size;
+    if max_width == 0 {
+        return None;
+    }
+    let width = max_width.min(row_len) / F::BYTES * F::BYTES;
+    if width < BLOCKED_MIN_STRIP_BYTES {
+        return None;
+    }
+    Some(width)
+}
+
+/// Gather one column strip, transform it with the forward walkers, and
+/// scatter it back.
+///
+/// `scratch` holds the gathered strip: `size` rows of `width` bytes packed
+/// contiguously, and must be at least `size * strip_width` bytes. Each strip
+/// is gathered, transformed by [`forward_bytes_node`], and scattered while
+/// the strip stays cache-resident, so no layer streams two full rows.
+pub(crate) fn forward_bytes_blocked_with_scratch<
+    F: BinaryField + FieldBuffer,
+    B: ButterflyBackend<F>,
+>(
+    rows: &mut [u8],
+    row_len: usize,
+    factors: &[Elem<F>],
+    log_size: usize,
+    strip_width: usize,
+    scratch: &mut [u8],
+) {
+    let size = 1usize << log_size;
+    let mut offset = 0usize;
+    while offset < row_len {
+        let width = strip_width.min(row_len - offset);
+        let used = size * width;
+        for (row, gathered) in scratch[..used].chunks_exact_mut(width).enumerate() {
+            let source = row * row_len + offset;
+            gathered.copy_from_slice(&rows[source..source + width]);
+        }
+        forward_bytes_node::<F, B>(&mut scratch[..used], factors, 1, log_size);
+        for (row, gathered) in scratch[..used].chunks_exact(width).enumerate() {
+            let destination = row * row_len + offset;
+            rows[destination..destination + width].copy_from_slice(gathered);
+        }
+        offset += width;
+    }
+}
+
+/// Column-blocked forward walk over a stack scratch.
+///
+/// [`forward_bytes_blocked_with_scratch`] with a stack array of
+/// [`BLOCKED_SCRATCH_BYTES`] as the scratch, so execution allocates nothing.
+// The gathered strip is a deliberate bounded L1-resident buffer. Execution
+// must allocate nothing (zero-alloc contract), so the scratch is a stack
+// array sized to the measured strip budget rather than a heap allocation.
+#[allow(clippy::large_stack_arrays)]
+pub(crate) fn forward_bytes_blocked<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
+    rows: &mut [u8],
+    row_len: usize,
+    factors: &[Elem<F>],
+    log_size: usize,
+    strip_width: usize,
+) {
+    let mut scratch = [0u8; BLOCKED_SCRATCH_BYTES];
+    forward_bytes_blocked_with_scratch::<F, B>(
+        rows,
+        row_len,
+        factors,
+        log_size,
+        strip_width,
+        &mut scratch,
+    );
+}
+
+/// Gather one column strip, transform it with the inverse walkers, and
+/// scatter it back.
+///
+/// [`forward_bytes_blocked_with_scratch`] paired with [`inverse_bytes_node`].
+pub(crate) fn inverse_bytes_blocked_with_scratch<
+    F: BinaryField + FieldBuffer,
+    B: ButterflyBackend<F>,
+>(
+    rows: &mut [u8],
+    row_len: usize,
+    factors: &[Elem<F>],
+    log_size: usize,
+    strip_width: usize,
+    scratch: &mut [u8],
+) {
+    let size = 1usize << log_size;
+    let mut offset = 0usize;
+    while offset < row_len {
+        let width = strip_width.min(row_len - offset);
+        let used = size * width;
+        for (row, gathered) in scratch[..used].chunks_exact_mut(width).enumerate() {
+            let source = row * row_len + offset;
+            gathered.copy_from_slice(&rows[source..source + width]);
+        }
+        inverse_bytes_node::<F, B>(&mut scratch[..used], factors, 1, log_size);
+        for (row, gathered) in scratch[..used].chunks_exact(width).enumerate() {
+            let destination = row * row_len + offset;
+            rows[destination..destination + width].copy_from_slice(gathered);
+        }
+        offset += width;
+    }
+}
+
+/// Column-blocked inverse walk over a stack scratch.
+///
+/// [`inverse_bytes_blocked_with_scratch`] with a stack array of
+/// [`BLOCKED_SCRATCH_BYTES`] as the scratch, so execution allocates nothing.
+// The gathered strip is a deliberate bounded L1-resident buffer. Execution
+// must allocate nothing (zero-alloc contract), so the scratch is a stack
+// array sized to the measured strip budget rather than a heap allocation.
+#[allow(clippy::large_stack_arrays)]
+pub(crate) fn inverse_bytes_blocked<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
+    rows: &mut [u8],
+    row_len: usize,
+    factors: &[Elem<F>],
+    log_size: usize,
+    strip_width: usize,
+) {
+    let mut scratch = [0u8; BLOCKED_SCRATCH_BYTES];
+    inverse_bytes_blocked_with_scratch::<F, B>(
+        rows,
+        row_len,
+        factors,
+        log_size,
+        strip_width,
+        &mut scratch,
+    );
+}

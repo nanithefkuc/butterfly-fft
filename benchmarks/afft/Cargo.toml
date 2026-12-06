@@ -28,6 +28,14 @@ harness = false
 name = "ntt_same_field"
 harness = false
 
+[[bench]]
+name = "afft_prod"
+harness = false
+
+[[bench]]
+name = "afft_sweep"
+harness = false
+
 [profile.bench]
 lto = "thin"
 codegen-units = 1
