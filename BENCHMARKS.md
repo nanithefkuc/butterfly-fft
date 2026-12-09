@@ -61,12 +61,12 @@ package.
 Run every campaign on each host's isolated CPU from the crate root:
 
 ```sh
-export FEC_GOLDEN_CORE=<cpu> RAYON_NUM_THREADS=1
+export ETALE_CORE=<cpu> RAYON_NUM_THREADS=1
 cargo test --all-features --test backend -- --nocapture
-chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" cargo bench --all-features --bench ntt -- \
+chrt -i 0 taskset -c "$ETALE_CORE" cargo bench --all-features --bench ntt -- \
     --warm-up-time 1 --measurement-time 2 --sample-size 20
 cd benchmarks/afft
-chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" env BUTTERFLY_FFT_BENCH_MAX_BYTES=67108864 \
+chrt -i 0 taskset -c "$ETALE_CORE" env BUTTERFLY_FFT_BENCH_MAX_BYTES=67108864 \
     cargo bench --bench raw_afft -- "^(gf16/(full_forward|full_inverse|derivative|derivative_plus_identity)/|gf8/(full_forward|full_inverse)/)"
-chrt -i 0 taskset -c "$FEC_GOLDEN_CORE" cargo bench --bench ntt_competitor
+chrt -i 0 taskset -c "$ETALE_CORE" cargo bench --bench ntt_competitor
 ```

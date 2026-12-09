@@ -80,24 +80,7 @@ assert_eq!(values, coefficients);
 
 Byte-row transforms apply the same operation independently to each element
 column. Buffers hold `size` contiguous rows of `row_len` bytes, with packed
-little-endian field elements inside each row:
-
-```rust
-use butterfly_fft::transform::TransformPlan;
-use fgf::binary::Rijndael16;
-use fgf::extension::Extension;
-use fgf::FiniteField;
-
-type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-
-let plan = TransformPlan::<Gf16>::new(16);
-let mut rows = [0x5au8; 16 * 64];
-let coefficients = rows;
-
-plan.forward_bytes(&mut rows, 64);
-plan.inverse_bytes(&mut rows, 64);
-assert_eq!(rows, coefficients);
-```
+little-endian field elements inside each row.
 
 ## Supported fields and domains
 
@@ -128,17 +111,17 @@ portable scalar path.
 
 ## Additive transforms
 
-[`TransformPlan::new`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.new)
+[`TransformPlan::new`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/struct.TransformPlan.html#method.new)
 uses the bit basis,
-[`new_shifted`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.new_shifted)
+[`new_shifted`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/struct.TransformPlan.html#method.new_shifted)
 translates that span into an affine coset,
-[`with_basis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.with_basis)
+[`with_basis`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/struct.TransformPlan.html#method.with_basis)
 accepts an independent ordered basis, and
-[`with_basis_and_shift`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.with_basis_and_shift)
+[`with_basis_and_shift`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/struct.TransformPlan.html#method.with_basis_and_shift)
 combines a custom basis with a coset shift.
-With `std`, [`TransformPlan::shared`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.TransformPlan.html#method.shared)
+With `std`, [`TransformPlan::shared`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/struct.TransformPlan.html#method.shared)
 caches unshifted bit-basis plans per field and size process-wide.
-[`transform::PlanCache`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/struct.PlanCache.html)
+[`transform::PlanCache`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/struct.PlanCache.html)
 provides an owned, droppable cache without requiring `std`.
 
 | Operation | Contract |
@@ -154,18 +137,18 @@ provides an owned, droppable cache without requiring `std`.
 
 Restricted transforms define only their documented output rows; other rows
 may hold intermediate values. The
-[transform module](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/index.html)
+[transform module](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/index.html)
 owns the per-operation input and scratch requirements.
 
 The
-[basis module](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/index.html)
-provides [`BitBasis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/struct.BitBasis.html),
-[`CantorBasis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/struct.CantorBasis.html),
-and [`CoordinateMap`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/struct.CoordinateMap.html)
+[basis module](https://docs.rs/butterfly-fft/latest/butterfly_fft/basis/index.html)
+provides [`BitBasis`](https://docs.rs/butterfly-fft/latest/butterfly_fft/basis/struct.BitBasis.html),
+[`CantorBasis`](https://docs.rs/butterfly-fft/latest/butterfly_fft/basis/struct.CantorBasis.html),
+and [`CoordinateMap`](https://docs.rs/butterfly-fft/latest/butterfly_fft/basis/struct.CoordinateMap.html)
 for domain coordinates. `monomial_to_novel` and `novel_to_monomial` convert
 polynomial coefficients; their `_scratch` forms borrow workspace instead of
 allocating it, and
-[`evaluate_bytes_scratch`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/fn.evaluate_bytes_scratch.html)
+[`evaluate_bytes_scratch`](https://docs.rs/butterfly-fft/latest/butterfly_fft/basis/fn.evaluate_bytes_scratch.html)
 composes monomial-to-novel conversion with a forward byte transform.
 Domain basis selection and polynomial coefficient conversion are distinct
 operations.
@@ -175,29 +158,11 @@ operations.
 `NttPlan` consumes and produces natural-order rows. Its forward transform uses
 powers of `plan.root()`; the inverse uses the reciprocal root and normalizes
 by the inverse domain size. Construction prepares the tables, while
-`plan.scratch(row_len)` allocates reusable execution workspace:
+`plan.scratch(row_len)` allocates reusable execution workspace.
 
-```rust
-use butterfly_fft::ntt::NttPlan;
-use fgf::prime::Goldilocks;
-
-let plan = NttPlan::<Goldilocks>::new(4);
-let mut rows = [0u8; 32];
-rows[..8].copy_from_slice(&1u64.to_le_bytes());
-let original = rows;
-let mut scratch = plan.scratch(8);
-
-plan.forward_bytes_scratch(&mut rows, 8, &mut scratch);
-for lane in rows.chunks_exact(8) {
-    assert_eq!(lane, 1u64.to_le_bytes());
-}
-plan.inverse_bytes_scratch(&mut rows, 8, &mut scratch);
-assert_eq!(rows, original);
-```
-
-[`NttPlan::new`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/struct.NttPlan.html#method.new)
+[`NttPlan::new`](https://docs.rs/butterfly-fft/latest/butterfly_fft/ntt/struct.NttPlan.html#method.new)
 requires the field to provide a primitive root (`HasGenerator`);
-[`NttPlan::with_root`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/struct.NttPlan.html#method.with_root)
+[`NttPlan::with_root`](https://docs.rs/butterfly-fft/latest/butterfly_fft/ntt/struct.NttPlan.html#method.with_root)
 accepts any `FieldBuffer` prime or extension field with an explicitly
 supplied primitive root.
 
@@ -205,7 +170,7 @@ Prime-field input lanes are canonicalized before execution. Round trips
 preserve field values; encoded bytes return unchanged when the input was
 canonical. Consumers choose padding and truncation for convolution; an NTT
 plan transforms exactly its declared domain. The
-[NTT module](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/index.html)
+[NTT module](https://docs.rs/butterfly-fft/latest/butterfly_fft/ntt/index.html)
 defines the transform convention and workspace requirements.
 
 ## Features
@@ -225,13 +190,13 @@ or disappear in any release.
 
 ## Modules and backends
 
-The public surface has one path per item. [`basis`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/basis/index.html),
-[`transform`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/transform/index.html),
-and [`ntt`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/ntt/index.html)
+The public surface has one path per item. [`basis`](https://docs.rs/butterfly-fft/latest/butterfly_fft/basis/index.html),
+[`transform`](https://docs.rs/butterfly-fft/latest/butterfly_fft/transform/index.html),
+and [`ntt`](https://docs.rs/butterfly-fft/latest/butterfly_fft/ntt/index.html)
 are the module facades; the backend queries
-[`Backend`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/index.html#reexports),
-[`backend()`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/fn.backend.html),
-and [`backend_for::<F>()`](https://docs.rs/butterfly-fft/2.0.0/butterfly_fft/fn.backend_for.html)
+[`Backend`](https://docs.rs/butterfly-fft/latest/butterfly_fft/index.html#reexports),
+[`backend()`](https://docs.rs/butterfly-fft/latest/butterfly_fft/fn.backend.html),
+and [`backend_for::<F>()`](https://docs.rs/butterfly-fft/latest/butterfly_fft/fn.backend_for.html)
 live at the crate root.
 
 | Additive butterfly backend | Target |
@@ -274,39 +239,30 @@ point `i` is the coset shift plus the XOR of the ordered basis elements at the
 set bits of `i`. Under an unshifted bit-basis plan, point order is field
 bit-pattern order. Byte rows use `fgf`'s little-endian element encodings.
 
-The public API is safe but not constant-time.
+The public API is safe but not constant-time. The library denies `unsafe` in
+`src/` and `benches/`; see [UNSAFE.md](https://github.com/nanithefkuc/butterfly-fft/blob/main/UNSAFE.md) for the test-only allocation-counting adapter.
 
 ## Performance
 
 [BENCHMARKS.md](https://github.com/nanithefkuc/butterfly-fft/blob/main/BENCHMARKS.md)
-records public transform measurements and the in-process competitor matrix.
-The `ntt` benchmark target covers the public NTT surface:
-
-```sh
-just bench-save ntt
-just bench ntt
-```
-
-The separate `benchmarks/afft` project provides the raw additive-transform
-competitor harness. It requires `git`, network access, and a C/C++ toolchain:
-
-```sh
-cargo bench --manifest-path benchmarks/afft/Cargo.toml --bench raw_afft -- p32_r64 --test
-BUTTERFLY_FFT_BENCH_MAX_BYTES=67108864 cargo bench --manifest-path benchmarks/afft/Cargo.toml
-```
+records public transform measurements and the in-process competitor matrix. The
+`ntt` benchmark target covers the public NTT surface; `ntt_tuning` (requires
+`internals`) compares execution modes whose timings stay out of the public
+record; and `benchmarks/afft` provides the raw additive-transform competitor
+harness, which requires `git`, network access, and a C/C++ toolchain. Pin
+benchmark runs to an isolated core via `ETALE_CORE` with `RAYON_NUM_THREADS=1`;
+see `BENCHMARKS.md` for reproduction commands and harness requirements.
 
 ## Building
 
-From the repository, `just` provides the build and verification commands:
-
 ```sh
-just build       # release build with all features
-just features    # no-default, default, and all-feature tests
-just test
-just doc
-just api         # check the committed public-API inventory under `api/`
-just validate    # the pre-PR gate: lint, deps, doc, coverage gaps, unsafe-check, cover
+cargo build
+cargo test --all-features
 ```
+
+From the repository, [`just`](https://github.com/casey/just) provides the full
+verification surface (`just --list`): `just test` runs the test suite and
+`just validate` runs the complete pull-request gate, including coverage.
 
 ## License
 
