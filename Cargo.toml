@@ -51,12 +51,12 @@ internals = []
 # Level 0 single source for SIMD capability selection, taken from the
 # registry at the exact release `fgf` resolves, so both crates compile one
 # `simdispatch` and share its `Backend` type and `SIMD_BACKEND` ladder.
-simdispatch = { version = "=0.2.0", default-features = false }
+simdispatch = { version = "=0.2.1", default-features = false }
 # Capability tokens for the butterfly kernels, owned by `simd` (the feature
 # that compiles the kernels naming them), at the exact release `fgf` resolves
 # so both crates compile one `archmage`.
-archmage = { version = "=0.9.29", optional = true }
-fgf = { version = "=4.3.0", default-features = false }
+archmage = { version = "=0.9.33", optional = true }
+fgf = { version = "=4.3.2", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
