@@ -5,6 +5,7 @@
 //! streams, byte packing, and the two naive oracles (`horner` for polynomial
 //! evaluation and `direct_dft` for the multiplicative transform). The oracles
 //! share no code with the crate under test.
+#![allow(dead_code)]
 
 use fgf::binary::{
     AES, FanPaar8, FanPaar16, FanPaar32, FanPaar64, Polynomial, RS, Rijndael16, Rijndael32,
@@ -72,6 +73,17 @@ impl Rng {
         (0..count).map(|_| self.elem::<F>()).collect()
     }
 
+    /// A canonical element decoded from the next word: the raw bytes are
+    /// reduced through `add(ZERO)`.
+    pub fn canonical_elem<F: FieldBuffer>(&mut self) -> Elem<F> {
+        F::decode(&self.next_u64().to_le_bytes()[..F::BYTES]).add(Elem::<F>::ZERO)
+    }
+
+    /// `count` canonical elements.
+    pub fn canonical_elems<F: FieldBuffer>(&mut self, count: usize) -> Vec<Elem<F>> {
+        (0..count).map(|_| self.canonical_elem::<F>()).collect()
+    }
+
     /// `count` raw bytes.
     pub fn bytes(&mut self, count: usize) -> Vec<u8> {
         (0..count).map(|_| self.next_u64() as u8).collect()
@@ -119,4 +131,28 @@ pub fn pack<F: FieldBuffer>(values: &[Elem<F>]) -> Vec<u8> {
 #[allow(dead_code)]
 pub fn unpack<F: FieldBuffer>(bytes: &[u8]) -> Vec<Elem<F>> {
     bytes.chunks_exact(F::BYTES).map(F::decode).collect()
+}
+
+/// The panic payload of `catch_unwind` as an owned string.
+#[allow(dead_code)]
+pub fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .expect("panic payload must be a string")
+}
+
+/// Assert that a caught panic's message contains `fragment` (S2).
+#[allow(dead_code)]
+pub fn assert_panic_contains(payload: &Box<dyn std::any::Any + Send>, fragment: &str) {
+    let message = panic_message(payload);
+    assert!(
+        message.contains(fragment),
+        "panic message {message:?} does not contain {fragment:?}"
+    );
 }

@@ -5,11 +5,14 @@
 //! the rejection checks use `catch_unwind` and assert the operation-specific
 //! message fragment (S2).
 
+mod common;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use butterfly_fft::internals::{self, FactorTable};
 use butterfly_fft::ntt::{NttPlan, NttScratch};
 use butterfly_fft::transform::TransformPlan;
+use common::assert_panic_contains;
 use fgf::binary::{AES, Polynomial, Rijndael16};
 use fgf::extension::{Extension, QuadMersenne31};
 use fgf::{FieldBuffer, FiniteField};
@@ -47,19 +50,7 @@ fn assert_panic_unchanged<S: core::fmt::Debug>(
     let scratch_before = format!("{scratch:?}");
     let panic = catch_unwind(AssertUnwindSafe(body));
     let payload = panic.expect_err("operation must panic on invalid geometry");
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .expect("panic payload must be a string");
-    assert!(
-        message.contains(fragment),
-        "panic message {message:?} does not contain {fragment:?}"
-    );
+    assert_panic_contains(&payload, fragment);
     assert_eq!(destination, &destination_before[..], "destination mutated");
     assert_eq!(format!("{scratch:?}"), scratch_before, "scratch mutated");
 }

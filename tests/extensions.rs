@@ -11,45 +11,20 @@
 //! Ground truth throughout is Horner over the monomial coefficients, which
 //! shares no code with the transform.
 
+mod common;
+
 use butterfly_fft::basis::{
     BitBasis, CantorBasis, CoordinateMap, OrderedBasis, conversion_scratch_elements,
     evaluate_bytes_scratch, monomial_to_novel, novel_to_monomial,
 };
 use butterfly_fft::transform::TransformPlan;
+use common::{Rng, horner};
 use fgf::binary::{AES, BinaryField, Polynomial, Rijndael16};
 use fgf::extension::Extension;
-use fgf::{Elem, FieldBuffer, FieldElem, FiniteField};
+use fgf::{Elem, FieldBuffer, FiniteField};
 
 type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
 type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn elem<F: FieldBuffer>(&mut self) -> Elem<F> {
-        F::decode(&self.next_u64().to_le_bytes()[..F::BYTES])
-    }
-
-    fn elems<F: FieldBuffer>(&mut self, count: usize) -> Vec<Elem<F>> {
-        (0..count).map(|_| self.elem::<F>()).collect()
-    }
-}
-
-fn horner<E: FieldElem>(coefficients: &[E], point: E) -> E {
-    coefficients
-        .iter()
-        .rev()
-        .fold(E::ZERO, |accumulator, &coefficient| {
-            accumulator.mul(point).add(coefficient)
-        })
-}
 
 /// A random affine subspace: an independent direction basis of `dimension`
 /// elements plus a shift. Built by picking elements and rejecting dependent
@@ -77,6 +52,19 @@ fn random_subspace<F: BinaryField + FieldBuffer>(
         directions.push(candidate);
     }
     (directions, rng.elem::<F>())
+}
+
+/// The plan's points deduplicated by bit pattern: an affine coset holds
+/// `size` distinct points.
+fn distinct_points<F: FieldBuffer>(points: Vec<Elem<F>>) -> Vec<Elem<F>> {
+    let mut points = points;
+    points.sort_unstable_by_key(|point| {
+        let mut bytes = [0u8; 8];
+        F::encode(&mut bytes[..F::BYTES], *point);
+        u64::from_le_bytes(bytes)
+    });
+    points.dedup();
+    points
 }
 
 /// Sweep ceiling: the per-dimension `active` enumerations are quadratic in
@@ -115,14 +103,9 @@ fn evaluate_over_affine_subspace<F: BinaryField + FieldBuffer>(seed: u64) {
 
         // The point set really is the affine subspace: `size` distinct
         // points, all of the form shift ⊕ (GF(2) combination of directions).
-        let mut points = plan.points();
-        assert_eq!(points[0], shift);
-        points.sort_unstable_by_key(|point| {
-            let mut bytes = [0u8; 8];
-            F::encode(&mut bytes[..F::BYTES], *point);
-            u64::from_le_bytes(bytes)
-        });
-        points.dedup();
+        let raw = plan.points();
+        assert_eq!(raw[0], shift);
+        let points = distinct_points::<F>(raw);
         assert_eq!(points.len(), size, "coset points are not distinct");
     }
 }
@@ -203,17 +186,11 @@ fn shifted_bit_basis_plan_evaluates_over_its_coset() {
                 );
             }
 
-            let points = plan.points();
-            assert_eq!(points.len(), size);
-            assert_eq!(points[0], shift);
-            let mut distinct = points;
-            distinct.sort_unstable_by_key(|point| {
-                let mut bytes = [0u8; 8];
-                F::encode(&mut bytes[..F::BYTES], *point);
-                u64::from_le_bytes(bytes)
-            });
-            distinct.dedup();
-            assert_eq!(distinct.len(), size, "coset points are not distinct");
+            let raw = plan.points();
+            assert_eq!(raw.len(), size);
+            assert_eq!(raw[0], shift);
+            let points = distinct_points::<F>(raw);
+            assert_eq!(points.len(), size, "coset points are not distinct");
         }
     }
 

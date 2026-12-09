@@ -16,7 +16,10 @@
 //!   several levels deep, where the scratch-based tail subtraction runs.
 //! - **Sub-ranges of the high coset**, not just the whole half.
 
+mod common;
+
 use butterfly_fft::transform::TransformPlan;
+use common::{Rng, assert_panic_contains};
 use fgf::binary::{AES, BinaryField, Polynomial, Rijndael16};
 use fgf::extension::Extension;
 use fgf::{Elem, FieldBuffer, FiniteField};
@@ -25,39 +28,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
 type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-
-/// Assert that a caught panic's message contains `fragment` (S2).
-fn assert_panic_contains(payload: &Box<dyn std::any::Any + Send>, fragment: &str) {
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .expect("panic payload must be a string");
-    assert!(
-        message.contains(fragment),
-        "panic message {message:?} does not contain {fragment:?}"
-    );
-}
-
-/// Deterministic per-test element stream.
-struct Rng(u64);
-
-impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn elem<F: FieldBuffer>(&mut self) -> Elem<F> {
-        F::decode(&self.next_u64().to_le_bytes()[..F::BYTES])
-    }
-}
 
 /// `lanes` independent coefficient vectors of `size` elements each.
 fn random_lanes<F: FieldBuffer>(rng: &mut Rng, lanes: usize, size: usize) -> Vec<Vec<Elem<F>>> {
