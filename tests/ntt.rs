@@ -12,13 +12,16 @@
 //! the harness already links `std` (integration tests always do), and no
 //! `std`-gated crate API is called.
 
+mod common;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use butterfly_fft::ntt::{NttPlan, NttScratch};
+use common::{Rng, assert_panic_contains, direct_dft, pack, panic_message, unpack};
 use fgf::binary::{AES, Polynomial, Rijndael16};
 use fgf::extension::{Extension, QuadMersenne31};
 use fgf::prime::{Goldilocks, Mersenne31};
-use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, HasGenerator};
+use fgf::{Elem, Field, FieldBuffer, FiniteField, HasGenerator};
 
 type Gf8B = FiniteField<2, 8, Polynomial<AES>>;
 type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
@@ -26,78 +29,13 @@ type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 /// [`NttPlan::with_root`] can build a plan over it.
 type Prime998 = FiniteField<998_244_353, 1>;
 
-/// Deterministic xorshift, as in this crate's other test suites.
-struct Rng(u64);
-
-impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    /// A canonical element: raw bytes are reduced through `add(ZERO)`.
-    fn elem<F: FieldBuffer>(&mut self) -> Elem<F> {
-        F::decode(&self.next_u64().to_le_bytes()[..F::BYTES]).add(Elem::<F>::ZERO)
-    }
-
-    fn elems<F: FieldBuffer>(&mut self, count: usize) -> Vec<Elem<F>> {
-        (0..count).map(|_| self.elem::<F>()).collect()
-    }
-}
-
-fn pack<F: FieldBuffer>(values: &[Elem<F>]) -> Vec<u8> {
-    let mut bytes = vec![0u8; values.len() * F::BYTES];
-    for (slot, &value) in bytes.chunks_exact_mut(F::BYTES).zip(values) {
-        F::encode(slot, value);
-    }
-    bytes
-}
-
-fn unpack<F: FieldBuffer>(bytes: &[u8]) -> Vec<Elem<F>> {
-    bytes.chunks_exact(F::BYTES).map(F::decode).collect()
-}
-
-/// Independent direct transform: `Y[k] = Σ_j x[j] · root^(j·k)`.
-fn direct_dft<F: FieldBuffer>(input: &[Elem<F>], root: Elem<F>) -> Vec<Elem<F>> {
-    let size = input.len();
-    (0..size)
-        .map(|k| {
-            let mut total = Elem::<F>::ZERO;
-            for (j, &value) in input.iter().enumerate() {
-                let exponent = (j * k) % size;
-                total = total.add(value.mul(root.pow(u128::from(exponent as u64))));
-            }
-            total
-        })
-        .collect()
-}
-
-/// Assert that a caught panic's message contains `fragment` (S2).
-fn assert_panic_contains(payload: &Box<dyn std::any::Any + Send>, fragment: &str) {
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .expect("panic payload must be a string");
-    assert!(
-        message.contains(fragment),
-        "panic message {message:?} does not contain {fragment:?}"
-    );
-}
-
 /// Forward matches the direct DFT, and the inverse restores the input.
 fn check_size<F: FieldBuffer + HasGenerator>(size: usize, seed: u64) {
     let plan = NttPlan::<F>::new(size);
     assert_eq!(plan.size(), size);
 
     let mut rng = Rng(seed);
-    let input = rng.elems::<F>(size);
+    let input = rng.canonical_elems::<F>(size);
     let expected = direct_dft::<F>(&input, plan.root());
 
     let mut rows = pack::<F>(&input);
@@ -119,15 +57,11 @@ fn check_size<F: FieldBuffer + HasGenerator>(size: usize, seed: u64) {
     );
 }
 
-/// Three lanes per row transform independently and agree with three
-/// separate single-lane transforms.
-fn check_lanes<F: FieldBuffer + HasGenerator>(size: usize, seed: u64) {
-    check_lanes_width::<F>(size, seed, 3);
-}
-
 fn check_lanes_width<F: FieldBuffer + HasGenerator>(size: usize, seed: u64, lanes_count: usize) {
     let mut rng = Rng(seed);
-    let lanes: Vec<Vec<Elem<F>>> = (0..lanes_count).map(|_| rng.elems::<F>(size)).collect();
+    let lanes: Vec<Vec<Elem<F>>> = (0..lanes_count)
+        .map(|_| rng.canonical_elems::<F>(size))
+        .collect();
 
     let row_len = lanes_count * F::BYTES;
     let plan = NttPlan::<F>::new(size);
@@ -199,14 +133,14 @@ fn quad_mersenne31_forward_matches_direct_dft() {
 #[test]
 fn goldilocks_lanes_are_independent() {
     for &size in sizes() {
-        check_lanes::<Goldilocks>(size, 0xdead_beef_cafe_0001);
+        check_lanes_width::<Goldilocks>(size, 0xdead_beef_cafe_0001, 3);
     }
 }
 
 #[test]
 fn quad_mersenne31_lanes_are_independent() {
     for &size in sizes() {
-        check_lanes::<QuadMersenne31>(size, 0x0bad_c0de_1357_9bdf);
+        check_lanes_width::<QuadMersenne31>(size, 0x0bad_c0de_1357_9bdf, 3);
     }
 }
 
@@ -228,7 +162,7 @@ fn goldilocks_wide_rows_match_direct_dft_and_invert() {
     let row_len = LANES * element;
     let plan = NttPlan::<Goldilocks>::new(SIZE);
     let mut rng = Rng(0x0055_aa55_1234_5670);
-    let lanes: Vec<Vec<Elem<Goldilocks>>> = (0..LANES).map(|_| rng.elems(SIZE)).collect();
+    let lanes: Vec<Vec<Elem<Goldilocks>>> = (0..LANES).map(|_| rng.canonical_elems(SIZE)).collect();
 
     let mut rows = vec![0u8; SIZE * row_len];
     for point in 0..SIZE {
@@ -367,7 +301,7 @@ fn size_one_is_the_identity_everywhere() {
         let plan = NttPlan::<F>::new(1);
         assert_eq!(plan.size(), 1);
         let mut rng = Rng(seed);
-        let input = rng.elems::<F>(1);
+        let input = rng.canonical_elems::<F>(1);
         let mut rows = pack::<F>(&input);
         let mut scratch = plan.scratch(F::BYTES);
         plan.forward_bytes_scratch(&mut rows, F::BYTES, &mut scratch);
@@ -405,7 +339,7 @@ fn with_root_matches_direct_dft_and_roundtrips() {
         assert_eq!(plan.root(), root);
 
         let mut rng = Rng(0x0bad_c0de_dead_0000 + size as u64);
-        let input = rng.elems::<Prime998>(size);
+        let input = rng.canonical_elems::<Prime998>(size);
         let expected = direct_dft::<Prime998>(&input, root);
 
         let mut rows = pack::<Prime998>(&input);
@@ -469,7 +403,7 @@ fn validation_errors_leave_the_destination_untouched() {
     let mut scratch = plan.scratch(row_len);
 
     let mut rng = Rng(0x7f4a_7c15_9e37_79b9);
-    let input = rng.elems::<Goldilocks>(8);
+    let input = rng.canonical_elems::<Goldilocks>(8);
     let pristine = pack::<Goldilocks>(&input);
 
     // Wrong buffer length.
@@ -615,17 +549,4 @@ fn scratch_allocation_is_not_a_spurious_geometry_overflow() {
         !message.contains("overflowed"),
         "geometry overflow reported instead of allocation failure: {message:?}"
     );
-}
-
-/// The panic payload of `catch_unwind` as an owned string.
-fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .expect("panic payload must be a string")
 }

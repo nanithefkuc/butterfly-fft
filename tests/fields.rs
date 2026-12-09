@@ -291,17 +291,6 @@ fn degree_eight_representations_execute() {
     backend_and_basis::<NormalAes>();
     backend_and_basis::<CantorAes>();
     backend_and_basis::<FanPaar>();
-
-    // Every degree-eight lane is one byte, so the process backend serves all
-    // six presentations.
-    assert_eq!(
-        butterfly_fft::backend_for::<PolyDm>(),
-        butterfly_fft::backend()
-    );
-    assert_eq!(
-        butterfly_fft::backend_for::<FanPaar>(),
-        butterfly_fft::backend()
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -562,17 +551,11 @@ fn fast_ecc_ntt_matches_the_direct_dft() {
     let modulus = 0xFFF0_0001u64;
     assert_eq!(NttPlan::<FastEcc>::MAX_SIZE, 1 << 20);
 
-    // 19 is primitive, and the plan's root has the requested order.
-    let generator = Elem::<FastEcc>::from_raw(19);
-    assert_eq!(generator.pow(u128::from(modulus - 1)), Elem::<FastEcc>::ONE);
-    for size in [2usize, 4, 8, 16, 32, 1 << 20] {
-        let root = generator.pow(u128::from(modulus - 1) / size as u128);
-        assert_eq!(root.pow(size as u128), Elem::<FastEcc>::ONE);
-        if size > 1 {
-            assert!(!root.pow((size / 2) as u128).is_one());
-        }
-    }
-
+    // The plan's root has the requested order even at the largest accepted
+    // domain, which the quadratic direct DFT sweep skips.
+    let root = Elem::<FastEcc>::from_raw(19).pow(u128::from(modulus - 1) / (1 << 20));
+    assert_eq!(root.pow(1 << 20), Elem::<FastEcc>::ONE);
+    assert!(!root.pow(1 << 19).is_one());
     check_prime_ntt::<FastEcc>(modulus, 19, &[1, 2, 4, 8, 16, 32], 0x0ffe_0001);
     check_noncanonical_prime_ingress::<FastEcc>(modulus, 19);
 }

@@ -6,6 +6,8 @@
 //! boundary canonicalizes them. Every test here feeds a dirty-padding copy of
 //! the same field values and requires byte-identical canonical output.
 
+mod common;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use butterfly_fft::basis::{
@@ -14,6 +16,7 @@ use butterfly_fft::basis::{
 };
 use butterfly_fft::ntt::NttPlan;
 use butterfly_fft::transform::TransformPlan;
+use common::assert_panic_contains;
 use fgf::binary::{BinaryField, Polynomial};
 use fgf::{Elem, FieldBuffer, FieldElem, FiniteField};
 
@@ -21,23 +24,6 @@ type Gf4 = FiniteField<2, 4, Polynomial<0x13>>;
 type Gf12 = FiniteField<2, 12, Polynomial<0x1009>>;
 
 const LANES: usize = 3;
-
-/// Assert that a caught panic's message contains `fragment` (S2).
-fn assert_panic_contains(payload: &Box<dyn std::any::Any + Send>, fragment: &str) {
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .expect("panic payload must be a string");
-    assert!(
-        message.contains(fragment),
-        "panic message {message:?} does not contain {fragment:?}"
-    );
-}
 
 struct Rng(u64);
 
