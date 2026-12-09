@@ -1,6 +1,6 @@
 [package]
 name = "butterfly-fft"
-version = "2.0.3"
+version = "2.0.4"
 edition = "2024"
 rust-version = "1.93"
 description = "Additive FFT and NTT transform plans over finite fields"
