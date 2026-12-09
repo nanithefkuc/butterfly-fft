@@ -1,14 +1,13 @@
 name: CI
 
-# The recipes in `justfile` and `crate.just` are the only supported way to run
-# a check, so every job below drives one. `just validate` is lint, deps, doc,
-# _coverage-gaps, unsafe-check and cover; those six are split across
-# jobs here for wall-clock, and the cross-build matrix and the dependency
-# boundary are checks no recipe covers.
+# The recipes in `justfile` and `scripts/` are the only supported way to run a
+# check, so every job below drives one. `just validate` is the full PR gate;
+# the jobs here split it across runners for wall-clock, and the dependency
+# boundary job pins the exact dependency set, which no recipe covers.
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
   pull_request:
 
 env:
@@ -30,7 +29,7 @@ jobs:
         with:
           tool: just
       - uses: Swatinem/rust-cache@v2
-      - run: just api
+      - run: just validate api
 
   lint:
     name: lint + deps + doc
@@ -44,11 +43,11 @@ jobs:
         with:
           tool: just
       - uses: Swatinem/rust-cache@v2
-      - run: just lint
-      - run: just deps
-      - run: just doc
-      # Enforce absolute `::core` / `::alloc` / `::std` paths in crate code,
-      # so a future module can never shadow a sysroot name.
+      - run: just validate lint
+      - run: just validate deps
+      - run: just validate doc
+      # Enforce absolute `::core` / `::alloc` / `::std` paths in crate code, so
+      # a future module can never shadow a sysroot name.
       - name: sysroot paths must be absolute
         run: '! grep -rnE "^\s*(pub(\([^)]*\))?\s+)?use\s+(core|alloc|std)::" src/'
 
@@ -62,7 +61,7 @@ jobs:
         with:
           tool: just
       - uses: Swatinem/rust-cache@v2
-      - run: just features
+      - run: just validate features
 
   tiers:
     name: test sweep over TIERS
@@ -74,11 +73,11 @@ jobs:
         with:
           tool: just
       - uses: Swatinem/rust-cache@v2
-      # The host run plus one full suite per tier in `crate.just`'s `TIERS`.
-      # `SIMD_BACKEND` is downgrade-only, so a green run is routing evidence
-      # and not proof that the requested tier executed; the backend
+      # The host run plus one full suite per tier in `scripts/common.sh`'s
+      # `TIERS`. `SIMD_BACKEND` is downgrade-only, so a green run is routing
+      # evidence and not proof that the requested tier executed; the backend
       # fingerprint test reports what resolved.
-      - run: just test-tiers
+      - run: just test tiers
 
   unsafe:
     name: unsafe surface (miri)
@@ -91,10 +90,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just
-      # `MIRI` in `crate.just` is empty for a crate that forbids unsafe, and
-      # the recipe reports that and skips. The nightly toolchain is installed
+      # `MIRI` in `scripts/common.sh` is empty for a crate that denies unsafe,
+      # and the check reports that and skips. The nightly toolchain is installed
       # so the job runs the argument sets the moment `MIRI` carries any.
-      - run: just unsafe-check
+      - run: just validate miri
 
   coverage-shard:
     name: coverage shard ${{ matrix.shard }}
@@ -135,9 +134,9 @@ jobs:
         run: >
           SIMD_BACKEND=${{ matrix.shard }} BUTTERFLY_FFT_REQUIRE_TIER=${{ matrix.shard }}
           cargo test --locked --all-features --test backend -- --nocapture
-      # The native shard runs unforced, portable, and lower-tier passes;
-      # the other shards enforce their requested higher tiers under SDE.
-      - run: just cover-shard ${{ matrix.shard }}
+      # The native shard runs unforced, portable, and lower-tier passes; the
+      # other shards enforce their requested higher tiers under SDE.
+      - run: just _cover-shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.shard }}
@@ -162,11 +161,11 @@ jobs:
         with:
           tool: just,cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
       # The shards' profraw files and identity records, one directory per
-      # artifact: `coverage-native/`, `coverage-v4x/`, `coverage-v3_gfni_crypto/`.
+      # artifact: coverage-native/, coverage-v4x/, coverage-v3_gfni_crypto/.
       - uses: actions/download-artifact@v4
         with:
           pattern: coverage-*
-      - run: just cover-merge
+      - run: just _cover-merge
 
   cross:
     name: cross-build ${{ matrix.target }}
@@ -181,6 +180,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      # Every feature combination retains portable scalar compilation here.
       - run: cargo build --target ${{ matrix.target }} --no-default-features
 
   msrv:
@@ -188,8 +188,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The toolchain name matches `MSRV` in `crate.just`, which `just msrv`
-      # selects with `cargo +MSRV`.
+      # The toolchain name matches `MSRV` in `scripts/common.sh`.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.93"
@@ -197,7 +196,7 @@ jobs:
         with:
           tool: just
       - uses: Swatinem/rust-cache@v2
-      - run: just msrv
+      - run: just validate msrv
 
   deps:
     name: dependency boundary
@@ -205,12 +204,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      # `just deps` checks the allowlist; this job pins the exact set.
-      # `simdispatch` is the single backend-selection source and `fgf` the
-      # field dependency; `archmage` enters only with the `simd` feature.
-      # The structured matrices and codecs above this crate (gfm, poly-ring,
-      # structmat) and dev-only accelerators (rayon, rand) must not return as
-      # direct dependencies.
+      # `just validate deps` checks the allowlist; this job pins the exact set.
+      # `simdispatch` is the single backend-selection source and `fgf` the field
+      # dependency; `archmage` enters only with the `simd` feature. The
+      # structured matrices and codecs above this crate (gfm, poly-ring,
+      # structmat) and dev-only accelerators (rayon, rand) must not return.
       - name: assert dependency set
         run: |
           base=$(cargo tree --no-default-features --edges normal --depth 1 --prefix none --no-dedupe \
