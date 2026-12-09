@@ -1,6 +1,6 @@
 [package]
 name = "butterfly-fft"
-version = "2.0.4"
+version = "2.0.5"
 edition = "2024"
 rust-version = "1.93"
 description = "Additive FFT and NTT transform plans over finite fields"
@@ -82,8 +82,8 @@ lto = "thin"
 codegen-units = 1
 
 # Release codegen a profiler can attribute: opt-level 3 with full debug info
-# and no symbol stripping. Frame pointers come from RUSTFLAGS in `just
-# profile-perf`, since they are not a Cargo profile key.
+# and no symbol stripping. Frame pointers come from RUSTFLAGS at profiling
+# time, since they are not a Cargo profile key.
 [profile.profiling]
 inherits = "release"
 debug = "full"

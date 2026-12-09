@@ -35,16 +35,16 @@ same `fgf` release as the library so field types match:
 
 ```toml
 [dependencies]
-butterfly-fft = "=2.0.3"
-fgf = "=4.3.0"
+butterfly-fft = "=2.0.5"
+fgf = "=4.3.2"
 ```
 
 For portable `no_std` execution, plans and tables still require `alloc`:
 
 ```toml
 [dependencies]
-butterfly-fft = { version = "=2.0.3", default-features = false }
-fgf = { version = "=4.3.0", default-features = false }
+butterfly-fft = { version = "=2.0.5", default-features = false }
+fgf = { version = "=4.3.2", default-features = false }
 ```
 
 ## Quick start
@@ -207,10 +207,8 @@ live at the crate root.
 | `scalar` | portable fallback, including `AArch64` and WebAssembly |
 
 `backend()` reports the process-wide additive butterfly selection;
-`backend_for::<F>()` narrows it to the tiers implemented for a field.
-Degree-eight binary fields and the `Rijndael16` tower have dedicated SIMD
-butterflies. NTTs use `fgf` field kernels rather than this additive backend
-ladder.
+`backend_for::<F>()` narrows it to the tiers implemented for a field. NTTs
+use `fgf` field kernels rather than this additive backend ladder.
 
 [`simdispatch`](https://github.com/nanithefkuc/simdispatch) owns detection and
 the downgrade-only `SIMD_BACKEND` override. It may request a weaker backend
@@ -240,18 +238,13 @@ set bits of `i`. Under an unshifted bit-basis plan, point order is field
 bit-pattern order. Byte rows use `fgf`'s little-endian element encodings.
 
 The public API is safe but not constant-time. The library denies `unsafe` in
-`src/` and `benches/`; see [UNSAFE.md](https://github.com/nanithefkuc/butterfly-fft/blob/main/UNSAFE.md) for the test-only allocation-counting adapter.
+`src/` (and `benches/` contains no `unsafe`); see [UNSAFE.md](https://github.com/nanithefkuc/butterfly-fft/blob/main/UNSAFE.md) for the test-only allocation-counting adapter.
 
 ## Performance
 
 [BENCHMARKS.md](https://github.com/nanithefkuc/butterfly-fft/blob/main/BENCHMARKS.md)
-records public transform measurements and the in-process competitor matrix. The
-`ntt` benchmark target covers the public NTT surface; `ntt_tuning` (requires
-`internals`) compares execution modes whose timings stay out of the public
-record; and `benchmarks/afft` provides the raw additive-transform competitor
-harness, which requires `git`, network access, and a C/C++ toolchain. Pin
-benchmark runs to an isolated core via `ETALE_CORE` with `RAYON_NUM_THREADS=1`;
-see `BENCHMARKS.md` for reproduction commands and harness requirements.
+records public transform measurements and the competitor matrix, with
+reproduction commands and harness requirements.
 
 ## Building
 

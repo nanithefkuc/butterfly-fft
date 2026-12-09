@@ -7,6 +7,24 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.5] - 2026-12-09
+
+Re-publish of 2.0.4 with documentation and test corrections; no library
+behavior changes.
+
+### Fixed
+
+- README dependency pins now match the manifest (`butterfly-fft = "=2.0.5"`,
+  `fgf = "=4.3.2"`); the pins published with 2.0.4 named releases that do not
+  resolve together in a downstream graph.
+- Removed internal benchmark-host details from the shipped README performance
+  section; public measurements live only in `BENCHMARKS.md`.
+- Corrected the `UNSAFE.md` residue-scope claim to the library crate.
+- The tuning-schedule rejection tests verify the destination buffer the
+  schedules actually mutate instead of comparing helper parameters against
+  copies of themselves, and rejected-geometry scratch preservation is
+  asserted against the scratch regions themselves in the crate-local suite.
+
 ## [2.0.4] - 2026-12-09
 
 ### Changed
@@ -340,7 +358,8 @@ that the package has been published.
   the prior comparison mislabeled Leopard's in-place augmented derivative as
   an exact derivative and biased cache setup toward its single buffer.
 
-[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.4...HEAD
+[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.5...HEAD
+[2.0.5]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.1...v2.0.2

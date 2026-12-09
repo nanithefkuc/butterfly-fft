@@ -28,10 +28,11 @@ run `just --list` for the exact recipe surface:
 - `just doctor` — verify required tools and MSRV (`1.93`, edition 2024).
 - `just test [ARGS]` / `just test tiers` — host tests, or every tier in
   `v4x v3_gfni_crypto v3 v2 scalar` on x86 (`scalar` elsewhere).
-- `just validate` / `just validate <check>` — full PR gate or a single check
-  (`lint`, `doc`, `doc-stable`, `deps`, `features`, `miri`, `coverage`,
-  `coverage-html`, `coverage-shard`, `coverage-merge`, `api`, `msrv`, `cross`,
-  `package`, `publish-dry`).
+- `just validate` / `just validate <check>` — full PR gate (`all`) or a
+  single check (`lint`, `doc`, `doc-stable`, `deps`, `features`, `miri`,
+  `coverage`, `coverage-html`, `api`, `msrv`, `cross`, `package`,
+  `publish-dry`, `release`; the CI coverage shards run through the private
+  `_cover-shard` and `_cover-merge` recipes).
 - `just api-update` — regenerate the committed `api/` inventory (only inside
   an authorized API change).
 - `just bench <mode> [ARGS]` — crate benchmarks (pin to `ETALE_CORE` under
@@ -48,7 +49,7 @@ modules. The module set below is closed for 2.x:
 
 | Module | Holds |
 | --- | --- |
-| `butterfly_fft` | Crate root: `Backend`, `backend()`, `backend_for::<F>()` — the A7 exceptions: per-field narrowing queries mirroring `fgf::backend_for::<F>()` |
+| `butterfly_fft` | Crate root: `Backend`, `backend()`, `backend_for::<F>()` — the `A2` exception: explicitly declared per-field narrowing queries mirroring `fgf::backend_for::<F>()` |
 | `basis` | Ordered bases (`BitBasis`, `CantorBasis`, intentionally open `OrderedBasis`), `CoordinateMap`, and monomial/novel coefficient conversion |
 | `transform` | `TransformPlan`, `PlanCache`, and the additive walkers, including restricted selected/range/truncated/high-coset forms |
 | `ntt` | `NttPlan` and `NttScratch` |
@@ -64,7 +65,7 @@ modules. The module set below is closed for 2.x:
 **Surface constraints:**
 - Public modules (`src/basis.rs`, `src/transform.rs`, `src/ntt.rs`) are facades: docs, declarations, and re-exports; implementations sit in private submodules (`basis/{convert,cantor,coordinates,gf2}`, `transform/{plan,walk,factors}`, `ntt/plan`). Private `error.rs`, `kernel.rs`, and `schedules.rs` are not public paths.
 - `src/internals.rs` is the sole `cfg(feature = "internals")` site; it compiles unconditionally and exposes no stability promise.
-- No tier list, threshold, capability boolean, or kernel name appears in the stable API beyond the root backend queries (`A2`); `archmage` is owned by `simd` (`K4`).
+- No tier list, threshold, capability boolean, or kernel name appears in the stable API beyond the root backend queries (`A2`); `archmage` is owned by `simd`.
 - Sysroot paths are written absolutely (`::core::…`, `::alloc::…`); never reach for `std` outside its functional gate.
 
 ---
