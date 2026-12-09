@@ -7,6 +7,17 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-09
+
+### Changed
+
+- Pin `fgf = "=4.3.2"`, `simdispatch = "=0.2.1"`, and `archmage = "=0.9.33"`.
+  Consumers with a direct dependency on these crates must match those pins.
+- Batch packed NTT row updates to close wide-row AFFT and NTT throughput gaps.
+  [#23](https://github.com/nanithefkuc/butterfly-fft/issues/23)
+- Prepare `TransformPlan` conversion factors on first use instead of eagerly at
+  plan construction. [#29](https://github.com/nanithefkuc/butterfly-fft/issues/29)
+
 ## [2.0.3] - 2026-12-04
 
 ### Changed
@@ -329,7 +340,8 @@ that the package has been published.
   the prior comparison mislabeled Leopard's in-place augmented derivative as
   an exact derivative and biased cache setup toward its single buffer.
 
-[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.4...HEAD
+[2.0.4]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.3...v2.0.4
 [2.0.3]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.0...v2.0.1
