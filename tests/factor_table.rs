@@ -38,21 +38,13 @@ impl Rng {
     }
 }
 
-/// Assert that `body` panics with a message containing `fragment`, and that
-/// neither `destination` nor `scratch` changed.
-fn assert_panic_unchanged<S: core::fmt::Debug>(
-    destination: &[u8],
-    scratch: &S,
-    fragment: &str,
-    body: impl FnOnce(),
-) {
-    let destination_before = destination.to_vec();
-    let scratch_before = format!("{scratch:?}");
+/// Run `body`, which must panic with a message containing `fragment` (S2).
+/// Buffer preservation stays with the caller: after this returns, compare
+/// the buffer `body` actually mutated against its pristine contents.
+fn assert_panics(fragment: &str, body: impl FnOnce()) {
     let panic = catch_unwind(AssertUnwindSafe(body));
     let payload = panic.expect_err("operation must panic on invalid geometry");
     assert_panic_contains(&payload, fragment);
-    assert_eq!(destination, &destination_before[..], "destination mutated");
-    assert_eq!(format!("{scratch:?}"), scratch_before, "scratch mutated");
 }
 
 #[test]
@@ -92,12 +84,12 @@ fn tuning_derivative_schedules_match_production() {
 }
 
 /// The tuning entry points validate geometry exactly like the public form:
-/// they panic, name the operation, and leave both buffers untouched.
+/// they panic, name the operation, and leave the destination untouched.
 #[test]
 fn tuning_schedules_reject_bad_geometry() {
     let plan = TransformPlan::<Gf8B>::new(16);
-    let coefficients = vec![0u8; 16];
-    let pristine = vec![0u8; 15];
+    let coefficients = vec![0x3cu8; 16];
+    let pristine = vec![0xa5u8; 15];
     let schedules: [Schedule<Gf8B>; 3] = [
         internals::derivative_into_bytes_sweep::<Gf8B>,
         internals::derivative_into_bytes_gather::<Gf8B>,
@@ -105,14 +97,10 @@ fn tuning_schedules_reject_bad_geometry() {
     ];
     for schedule in schedules {
         let mut destination = pristine.clone();
-        let scratch = pristine.clone();
-        let destination_before = destination.clone();
-        assert_panic_unchanged(
-            &destination_before,
-            &scratch,
-            "TransformPlan::derivative_into_bytes",
-            || schedule(&mut destination, 1, &plan, &coefficients),
-        );
+        assert_panics("TransformPlan::derivative_into_bytes", || {
+            schedule(&mut destination, 1, &plan, &coefficients)
+        });
+        assert_eq!(destination, pristine, "destination mutated");
     }
 }
 
@@ -147,13 +135,13 @@ fn tuning_ntt_schedules_match_production() {
 }
 
 /// The NTT tuning entry points validate geometry exactly like the public
-/// form.
+/// form: they panic, name the operation, and leave the rows buffer
+/// untouched. Scratch-region preservation under rejection is asserted
+/// against the scratch regions themselves in the crate-local suite.
 #[test]
 fn tuning_ntt_schedules_reject_bad_geometry() {
     let plan = NttPlan::<QuadMersenne31>::new(16);
-    let pristine = vec![0u8; 15 * 8];
-    let mut scratch: NttScratch = plan.scratch(8);
-    let scratch_pristine = scratch.clone();
+    let pristine = vec![0xa5u8; 15 * 8];
     let schedules: [(NttSchedule, &str); 3] = [
         (
             internals::ntt_forward_fused::<QuadMersenne31>,
@@ -170,8 +158,10 @@ fn tuning_ntt_schedules_reject_bad_geometry() {
     ];
     for (schedule, fragment) in schedules {
         let mut rows = pristine.clone();
-        assert_panic_unchanged(&pristine, &scratch_pristine, fragment, || {
-            schedule(&mut rows, 8, &plan, &mut scratch)
-        });
+        // A fresh workspace per rejection: no schedule carries state over,
+        // and none may survive the rejected call itself.
+        let mut scratch = plan.scratch(8);
+        assert_panics(fragment, || schedule(&mut rows, 8, &plan, &mut scratch));
+        assert_eq!(rows, pristine, "rows mutated");
     }
 }

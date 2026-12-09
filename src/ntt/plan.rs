@@ -1077,4 +1077,54 @@ mod tests {
         assert!(result.is_err(), "smaller-plan scratch must panic");
         assert_eq!(rows, pristine, "batch rejection mutated the rows");
     }
+
+    /// Rejected geometry validates before any write, scratch included: every
+    /// scratch region is byte-identical after the rejection. The integration
+    /// suites cover the destination side; these are the regions themselves.
+    #[cfg(feature = "std")]
+    #[test]
+    fn rejected_geometry_preserves_scratch_regions() {
+        type NttSchedule = fn(&NttPlan<QuadMersenne31>, &mut [u8], usize, &mut NttScratch);
+
+        let plan = NttPlan::<QuadMersenne31>::new(16);
+        let mut scratch = plan.scratch(8);
+        scratch.row.fill(0x5a);
+        scratch.batch_temp.fill(0x6b);
+        scratch.batch_twiddles.fill(0x7c);
+        let row_before = scratch.row.clone();
+        let temp_before = scratch.batch_temp.clone();
+        let twiddles_before = scratch.batch_twiddles.clone();
+        // Size 16 at 8-byte rows needs 128 bytes; 120 fails validation.
+        let mut rows = vec![0xa5u8; 15 * 8];
+        let schedules: [(NttSchedule, &str); 3] = [
+            (NttPlan::forward_fused, "NttPlan::forward_fused"),
+            (NttPlan::forward_packed, "NttPlan::forward_packed"),
+            (NttPlan::forward_batched, "NttPlan::forward_batched"),
+        ];
+        for (schedule, fragment) in schedules {
+            let result = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+                schedule(&plan, &mut rows, 8, &mut scratch);
+            }));
+            let payload = result.expect_err("invalid geometry must panic");
+            let message = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<::alloc::string::String>()
+                        .map(::alloc::string::String::as_str)
+                })
+                .unwrap_or("");
+            assert!(
+                message.contains(fragment),
+                "expected panic naming `{fragment}`, got `{message}`"
+            );
+            assert_eq!(scratch.row, row_before, "row region mutated");
+            assert_eq!(scratch.batch_temp, temp_before, "batch region mutated");
+            assert_eq!(
+                scratch.batch_twiddles, twiddles_before,
+                "twiddle region mutated"
+            );
+        }
+    }
 }

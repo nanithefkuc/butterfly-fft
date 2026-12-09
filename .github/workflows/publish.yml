@@ -75,10 +75,10 @@ jobs:
         run: |
           set -euo pipefail
           GREEN=$(gh api \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=20" \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=completed&per_page=20" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
           if [[ "$GREEN" -lt 1 ]]; then
-            echo "error: no successful CI workflow run found for commit $SHA" >&2
+            echo "error: no successful push CI workflow run found for commit $SHA" >&2
             exit 1
           fi
           echo "verified: CI succeeded on $SHA ($GREEN green run(s))"

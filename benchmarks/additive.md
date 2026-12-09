@@ -7,7 +7,7 @@ where Golden Cove was unavailable), and **bold** marks the winning value in
 each row. See [BENCHMARKS.md](../BENCHMARKS.md) for host details, build
 flags, and reproduction commands.
 
-On Tiger Lake (`zbox`), `butterfly-fft` runs `v3_gfni_crypto` (256-bit GFNI)
+On Tiger Lake, `butterfly-fft` runs `v3_gfni_crypto` (256-bit GFNI)
 for butterflies and `fgf` `v4x` (AVX-512) for `fgf::ops` calls; `nanors`
 builds with `avx512-gfni`; `additive-fft-reed-solomon` runs both its LUT
 and AVX-512 GFNI kernels; Leopard-RS 1.x runs its AVX2 build.
