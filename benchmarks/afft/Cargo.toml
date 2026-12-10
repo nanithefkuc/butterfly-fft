@@ -14,7 +14,7 @@ cc = "1"
 butterfly-fft = { path = "../..", features = ["simd512", "internals"] }
 additive-fft-reed-solomon = { git = "https://github.com/vkomenda/additive-fft-reed-solomon", rev = "f1bcc91102b74f860c93dcf0b75887ff85755564", features = ["compile_gfni"] }
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
-fgf = { version = "=4.3.2", default-features = false, features = ["std"] }
+fgf = { version = "=4.4.0", default-features = false, features = ["std"] }
 
 [[bench]]
 name = "raw_afft"

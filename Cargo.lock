@@ -62,7 +62,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "butterfly-fft"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "archmage",
  "criterion",
@@ -191,9 +191,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "fgf"
-version = "4.3.2"
+version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57b6177b67e5fcb07c339758fdc6186d4cf46078a270a9ce5eafefcdd28c780e"
+checksum = "660ceb020c01c9be55e59e6b8d69d29a48199876b282fa9276426aa69c42a7c0"
 dependencies = [
  "archmage",
  "simdispatch",

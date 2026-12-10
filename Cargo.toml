@@ -1,6 +1,6 @@
 [package]
 name = "butterfly-fft"
-version = "2.0.5"
+version = "2.0.6"
 edition = "2024"
 rust-version = "1.93"
 description = "Additive FFT and NTT transform plans over finite fields"
@@ -56,7 +56,7 @@ simdispatch = { version = "=0.2.1", default-features = false }
 # that compiles the kernels naming them), at the exact release `fgf` resolves
 # so both crates compile one `archmage`.
 archmage = { version = "=0.9.33", optional = true }
-fgf = { version = "=4.3.2", default-features = false }
+fgf = { version = "=4.4.0", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
