@@ -7,6 +7,25 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Out-of-place and slice-of-slices additive byte-row transforms on
+  `TransformPlan` (`forward_bytes_into`, `inverse_bytes_into`,
+  `forward_byte_slices`, `inverse_byte_slices`, `forward_byte_slices_into`,
+  `inverse_byte_slices_into`, and `forward_byte_slices_range`) so callers with
+  separate row buffers can transform directly without copying through
+  contiguous scratch. [#49](https://github.com/nanithefkuc/butterfly-fft/issues/49).
+
+### Changed
+
+- Precompute backend-specific butterfly multiplier constants when
+  `TransformPlan` is constructed instead of rebuilding them per butterfly call.
+  [#49](https://github.com/nanithefkuc/butterfly-fft/issues/49).
+- Fuse two adjacent additive butterfly layers into radix-4 steps on the GFNI
+  tier (one-byte fields and `Rijndael16`) and AVX2 tier (one-byte fields)
+  across full, range, selected, and truncated walkers.
+  [#49](https://github.com/nanithefkuc/butterfly-fft/issues/49).
+
 ## [2.0.6] - 2026-12-10
 
 ### Changed
