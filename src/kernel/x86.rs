@@ -75,7 +75,7 @@ pub(crate) fn prepare_x86_factors<F: BinaryField + FieldBuffer>(
     backend: Backend,
 ) -> PreparedX86Factors {
     match backend {
-        Backend::V3GfniCrypto => {
+        Backend::V4x | Backend::V3GfniCrypto => {
             if is_aes8::<F>() {
                 PreparedX86Factors::Gf8Aes(elements.iter().map(|&c| aes8_raw(c)).collect())
             } else if is_byte_field::<F>() {
@@ -1573,3 +1573,295 @@ pub(super) fn fused_inverse_ssse3<F: BinaryField + FieldBuffer>(
 }
 
 mod gfni;
+
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+mod avx512;
+
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub(super) fn fused_avx512_prepared<F: BinaryField + FieldBuffer, const INVERSE: bool>(
+    token: archmage::X64V4xToken,
+    low: &mut [u8],
+    high: &mut [u8],
+    prepared: &PreparedX86Factors,
+    node: usize,
+    coefficient: Elem<F>,
+) {
+    match prepared {
+        PreparedX86Factors::Gf8Aes(raws) => {
+            let coeff = aes8_elem(coefficient);
+            if INVERSE {
+                avx512::gf8_aes_fused_inverse_avx512(token, low, high, raws[node], coeff);
+            } else {
+                avx512::gf8_aes_fused_forward_avx512(token, low, high, raws[node], coeff);
+            }
+        }
+        PreparedX86Factors::ByteAffine(maps) => {
+            if INVERSE {
+                avx512::byte_fused_inverse_avx512(token, low, high, maps[node], coefficient);
+            } else {
+                avx512::byte_fused_forward_avx512(token, low, high, maps[node], coefficient);
+            }
+        }
+        PreparedX86Factors::Rijndael16Words(words) => {
+            let coeff = rijndael16_elem(coefficient);
+            if INVERSE {
+                avx512::rijndael16_fused_inverse_avx512(token, low, high, words[node], coeff);
+            } else {
+                avx512::rijndael16_fused_forward_avx512(token, low, high, words[node], coeff);
+            }
+        }
+        _ => {
+            if INVERSE {
+                scalar::fused_inverse::<F>(low, high, coefficient);
+            } else {
+                scalar::fused_forward::<F>(low, high, coefficient);
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fused_into_avx512_prepared<F: BinaryField + FieldBuffer, const INVERSE: bool>(
+    token: archmage::X64V4xToken,
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    prepared: &PreparedX86Factors,
+    node: usize,
+    coefficient: Elem<F>,
+) {
+    match prepared {
+        PreparedX86Factors::Gf8Aes(raws) => {
+            let coeff = aes8_elem(coefficient);
+            if INVERSE {
+                avx512::gf8_aes_fused_inverse_into_avx512(
+                    token, dst_low, dst_high, src_low, src_high, raws[node], coeff,
+                );
+            } else {
+                avx512::gf8_aes_fused_forward_into_avx512(
+                    token, dst_low, dst_high, src_low, src_high, raws[node], coeff,
+                );
+            }
+        }
+        PreparedX86Factors::ByteAffine(maps) => {
+            if INVERSE {
+                avx512::byte_fused_inverse_into_avx512(
+                    token,
+                    dst_low,
+                    dst_high,
+                    src_low,
+                    src_high,
+                    maps[node],
+                    coefficient,
+                );
+            } else {
+                avx512::byte_fused_forward_into_avx512(
+                    token,
+                    dst_low,
+                    dst_high,
+                    src_low,
+                    src_high,
+                    maps[node],
+                    coefficient,
+                );
+            }
+        }
+        PreparedX86Factors::Rijndael16Words(words) => {
+            let coeff = rijndael16_elem(coefficient);
+            if INVERSE {
+                avx512::rijndael16_fused_inverse_into_avx512(
+                    token,
+                    dst_low,
+                    dst_high,
+                    src_low,
+                    src_high,
+                    words[node],
+                    coeff,
+                );
+            } else {
+                avx512::rijndael16_fused_forward_into_avx512(
+                    token,
+                    dst_low,
+                    dst_high,
+                    src_low,
+                    src_high,
+                    words[node],
+                    coeff,
+                );
+            }
+        }
+        _ => {
+            if INVERSE {
+                scalar::fused_inverse_into::<F>(dst_low, dst_high, src_low, src_high, coefficient);
+            } else {
+                scalar::fused_forward_into::<F>(dst_low, dst_high, src_low, src_high, coefficient);
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub(super) fn radix4_avx512_prepared<F: BinaryField + FieldBuffer, const INVERSE: bool>(
+    token: archmage::X64V4xToken,
+    quarters: [&mut [u8]; 4],
+    prepared: &PreparedX86Factors,
+    nodes: [usize; 3],
+    coefficients: [Elem<F>; 3],
+) -> bool {
+    let [q0, q1, q2, q3] = quarters;
+    match prepared {
+        PreparedX86Factors::Gf8Aes(raws) => {
+            let r = [raws[nodes[0]], raws[nodes[1]], raws[nodes[2]]];
+            let c = coefficients.map(aes8_elem);
+            if INVERSE {
+                avx512::gf8_aes_radix4_inverse_avx512(token, q0, q1, q2, q3, r, c);
+            } else {
+                avx512::gf8_aes_radix4_forward_avx512(token, q0, q1, q2, q3, r, c);
+            }
+            true
+        }
+        PreparedX86Factors::ByteAffine(maps) => {
+            let m = [maps[nodes[0]], maps[nodes[1]], maps[nodes[2]]];
+            if INVERSE {
+                avx512::byte_radix4_inverse_avx512(token, q0, q1, q2, q3, m, coefficients);
+            } else {
+                avx512::byte_radix4_forward_avx512(token, q0, q1, q2, q3, m, coefficients);
+            }
+            true
+        }
+        PreparedX86Factors::Rijndael16Words(words) => {
+            let w = [words[nodes[0]], words[nodes[1]], words[nodes[2]]];
+            let c = coefficients.map(rijndael16_elem);
+            if INVERSE {
+                avx512::rijndael16_radix4_inverse_avx512(token, q0, q1, q2, q3, w, c);
+            } else {
+                avx512::rijndael16_radix4_forward_avx512(token, q0, q1, q2, q3, w, c);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub(super) fn radix4_into_avx512_prepared<F: BinaryField + FieldBuffer, const INVERSE: bool>(
+    token: archmage::X64V4xToken,
+    dst: [&mut [u8]; 4],
+    src: [&[u8]; 4],
+    prepared: &PreparedX86Factors,
+    nodes: [usize; 3],
+    coefficients: [Elem<F>; 3],
+) -> bool {
+    match prepared {
+        PreparedX86Factors::Gf8Aes(raws) => {
+            let r = [raws[nodes[0]], raws[nodes[1]], raws[nodes[2]]];
+            let c = coefficients.map(aes8_elem);
+            if INVERSE {
+                avx512::gf8_aes_radix4_inverse_into_avx512(token, dst, src, r, c);
+            } else {
+                avx512::gf8_aes_radix4_forward_into_avx512(token, dst, src, r, c);
+            }
+            true
+        }
+        PreparedX86Factors::ByteAffine(maps) => {
+            let m = [maps[nodes[0]], maps[nodes[1]], maps[nodes[2]]];
+            if INVERSE {
+                avx512::byte_radix4_inverse_into_avx512(token, dst, src, m, coefficients);
+            } else {
+                avx512::byte_radix4_forward_into_avx512(token, dst, src, m, coefficients);
+            }
+            true
+        }
+        PreparedX86Factors::Rijndael16Words(words) => {
+            let w = [words[nodes[0]], words[nodes[1]], words[nodes[2]]];
+            let c = coefficients.map(rijndael16_elem);
+            if INVERSE {
+                avx512::rijndael16_radix4_inverse_into_avx512(token, dst, src, w, c);
+            } else {
+                avx512::rijndael16_radix4_forward_into_avx512(token, dst, src, w, c);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// AVX-512 (`V4x`) fused forward butterfly for any binary field with byte lanes.
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub(super) fn fused_forward_avx512<F: BinaryField + FieldBuffer>(
+    token: archmage::X64V4xToken,
+    low: &mut [u8],
+    high: &mut [u8],
+    coefficient: Elem<F>,
+) {
+    if is_aes8::<F>() {
+        avx512::gf8_aes_fused_forward_avx512(
+            token,
+            low,
+            high,
+            aes8_raw(coefficient),
+            aes8_elem(coefficient),
+        );
+    } else if is_byte_field::<F>() {
+        avx512::byte_fused_forward_avx512(
+            token,
+            low,
+            high,
+            affine_map_byte::<F>(coefficient),
+            coefficient,
+        );
+    } else if is_rijndael16::<F>() {
+        let [c0, c1] = rijndael16_components(coefficient);
+        let words = factor_words(c0, c1, rijndael16_delta());
+        avx512::rijndael16_fused_forward_avx512(
+            token,
+            low,
+            high,
+            words,
+            rijndael16_elem(coefficient),
+        );
+    } else {
+        scalar::fused_forward::<F>(low, high, coefficient);
+    }
+}
+
+/// AVX-512 (`V4x`) fused inverse butterfly for any binary field with byte lanes.
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub(super) fn fused_inverse_avx512<F: BinaryField + FieldBuffer>(
+    token: archmage::X64V4xToken,
+    low: &mut [u8],
+    high: &mut [u8],
+    coefficient: Elem<F>,
+) {
+    if is_aes8::<F>() {
+        avx512::gf8_aes_fused_inverse_avx512(
+            token,
+            low,
+            high,
+            aes8_raw(coefficient),
+            aes8_elem(coefficient),
+        );
+    } else if is_byte_field::<F>() {
+        avx512::byte_fused_inverse_avx512(
+            token,
+            low,
+            high,
+            affine_map_byte::<F>(coefficient),
+            coefficient,
+        );
+    } else if is_rijndael16::<F>() {
+        let [c0, c1] = rijndael16_components(coefficient);
+        let words = factor_words(c0, c1, rijndael16_delta());
+        avx512::rijndael16_fused_inverse_avx512(
+            token,
+            low,
+            high,
+            words,
+            rijndael16_elem(coefficient),
+        );
+    } else {
+        scalar::fused_inverse::<F>(low, high, coefficient);
+    }
+}
