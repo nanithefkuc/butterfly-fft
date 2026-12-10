@@ -50,10 +50,11 @@ fn backend_report() {
 
 /// The backend a requested tier must resolve to on x86-64.
 ///
-/// The additive butterfly tiers exclude `V4x`, so a `v4x` request reaches the
-/// additive kernels as `V3GfniCrypto` while fgf's binary and prime kernels run
-/// the full `V4x` path. The `v3_gfni_crypto` request narrows fgf's prime
-/// kernels to `V3` while its binary kernels keep GFNI.
+/// With `simd512`, a `v4x` request reaches both the additive butterfly kernels
+/// and fgf's binary and prime kernels as `V4x`; without `simd512`, the
+/// additive butterfly tiers narrow to `V3GfniCrypto`. The `v3_gfni_crypto`
+/// request narrows fgf's prime kernels to `V3` while its binary kernels keep
+/// GFNI.
 #[cfg(all(feature = "std", target_arch = "x86_64"))]
 fn required_backends(
     tier: &str,
@@ -64,7 +65,13 @@ fn required_backends(
 ) {
     use butterfly_fft::Backend;
     match tier {
-        "v4x" => (Backend::V3GfniCrypto, Backend::V4x, Backend::V4x),
+        "v4x" => {
+            #[cfg(feature = "simd512")]
+            let additive = Backend::V4x;
+            #[cfg(not(feature = "simd512"))]
+            let additive = Backend::V3GfniCrypto;
+            (additive, Backend::V4x, Backend::V4x)
+        }
         "v3_gfni_crypto" => (Backend::V3GfniCrypto, Backend::V3GfniCrypto, Backend::V3),
         "v3" => (Backend::V3, Backend::V3, Backend::V3),
         "v2" => (Backend::V2, Backend::V2, Backend::V2),

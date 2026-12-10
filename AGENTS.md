@@ -139,12 +139,11 @@ panics through `std`'s capacity handling.
   the cached `Selection` resolves once per process and `backend_for::<F>()`
   narrows to the fields with dedicated butterflies. No crate-local CPU probe,
   environment override, or second resolver.
-- **Tiers:** own butterfly tiers are `v3_gfni_crypto`, `v3`, `v2` on
-  x86-64/x86 (GFNI, AVX2, SSSE3 byte-row butterflies for one-byte degree-8
-  binary fields and the `Rijndael16` tower). No AArch64 kernels: AArch64,
-  WebAssembly, and wider fields report `Backend::Scalar`. `v4x` appears in
-  `TIERS` only because the dependency's NTT and `fgf::ops` kernels reach it
-  through `simd512`; no AVX-512 butterfly arm exists.
+- **Tiers:** own butterfly tiers are `v4x` (under `simd512` on x86-64),
+  `v3_gfni_crypto`, `v3`, `v2` on x86-64/x86 (AVX-512+GFNI, GFNI, AVX2, SSSE3
+  byte-row butterflies for one-byte degree-8 binary fields and the `Rijndael16`
+  tower). No AArch64 kernels: AArch64, WebAssembly, and wider fields report
+  `Backend::Scalar`.
 - **Tier evidence:** `tests/backend.rs` prints the requested override, the
   resolved additive backend, per-field backends, and fgf's own process and
   per-field backends, and pairs with `BUTTERFLY_FFT_REQUIRE_TIER` to fail
