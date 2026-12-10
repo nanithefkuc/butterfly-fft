@@ -218,17 +218,182 @@ pub fn backend_for<F: BinaryField + FieldBuffer>() -> Backend {
     }
 }
 
+/// Precomputed backend-specific butterfly multiplier constants, owned by
+/// `TransformPlan` and built once at plan construction.
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedButterflyFactors {
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    pub(crate) x86: x86::PreparedX86Factors,
+}
+
+impl PreparedButterflyFactors {
+    /// Precompute butterfly multiplier constants for `elements` under the
+    /// active backend for `F`.
+    pub(crate) fn new<F: BinaryField + FieldBuffer>(elements: &[Elem<F>]) -> Self {
+        #[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+        let _ = elements;
+        Self {
+            #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+            x86: x86::prepare_x86_factors(elements, backend_for::<F>()),
+        }
+    }
+}
+
+/// Borrowed view of a plan's raw and precomputed butterfly factors.
+pub(crate) struct FactorView<'a, F: BinaryField + FieldBuffer> {
+    pub(crate) elements: &'a [Elem<F>],
+    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    pub(crate) x86: &'a x86::PreparedX86Factors,
+}
+
+impl<F: BinaryField + FieldBuffer> Copy for FactorView<'_, F> {}
+
+#[allow(clippy::expl_impl_clone_on_copy)]
+impl<F: BinaryField + FieldBuffer> Clone for FactorView<'_, F> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, F: BinaryField + FieldBuffer> FactorView<'a, F> {
+    #[inline]
+    pub(crate) fn new(elements: &'a [Elem<F>], prepared: &'a PreparedButterflyFactors) -> Self {
+        #[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+        let _ = prepared;
+        Self {
+            elements,
+            #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+            x86: &prepared.x86,
+        }
+    }
+}
+
 /// A backend tag type: selects which kernel set executes the butterflies.
 ///
 /// The transform walkers are generic over `B: ButterflyBackend<F>`, so the
 /// whole recursion monomorphizes onto one backend — dispatch happens once
 /// per transform call, never per butterfly. Instantiated only through the
 /// `dispatch_butterfly!` macro; the trait methods are static.
-pub(crate) trait ButterflyBackend<F: BinaryField + FieldBuffer> {
+pub(crate) trait ButterflyBackend<F: BinaryField + FieldBuffer>: Sized {
     /// `low' = low ⊕ c·high`, `high' = low' ⊕ high` for nonzero `c`.
     fn forward_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>);
     /// `high' = high ⊕ low`, `low' = low ⊕ c·high'` for nonzero `c`.
     fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>);
+
+    /// Prepared-factor forward butterfly for nonzero `factors.elements[node]`.
+    #[inline]
+    fn forward_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        Self::forward_nonzero(low, high, factors.elements[node]);
+    }
+
+    /// Prepared-factor inverse butterfly for nonzero `factors.elements[node]`.
+    #[inline]
+    fn inverse_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        Self::inverse_nonzero(low, high, factors.elements[node]);
+    }
+
+    /// Out-of-place prepared-factor forward butterfly.
+    #[inline]
+    fn forward_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        scalar::fused_forward_into::<F>(
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.elements[node],
+        );
+    }
+
+    /// Out-of-place prepared-factor inverse butterfly.
+    #[inline]
+    fn inverse_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        scalar::fused_inverse_into::<F>(
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.elements[node],
+        );
+    }
+
+    /// Two fused forward layers over four equal-length quarter buffers.
+    #[inline]
+    fn forward_radix4_prepared(
+        quarters: [&mut [u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [q0, q1, q2, q3] = quarters;
+        let [top, lo, hi] = nodes;
+        fused_forward_prepared::<F, Self>(q0, q2, factors, top);
+        fused_forward_prepared::<F, Self>(q1, q3, factors, top);
+        fused_forward_prepared::<F, Self>(q0, q1, factors, lo);
+        fused_forward_prepared::<F, Self>(q2, q3, factors, hi);
+    }
+
+    /// Two fused inverse layers over four equal-length quarter buffers.
+    #[inline]
+    fn inverse_radix4_prepared(
+        quarters: [&mut [u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [q0, q1, q2, q3] = quarters;
+        let [top, lo, hi] = nodes;
+        fused_inverse_prepared::<F, Self>(q0, q1, factors, lo);
+        fused_inverse_prepared::<F, Self>(q2, q3, factors, hi);
+        fused_inverse_prepared::<F, Self>(q0, q2, factors, top);
+        fused_inverse_prepared::<F, Self>(q1, q3, factors, top);
+    }
+
+    /// Out-of-place two fused forward layers over four quarter buffers.
+    #[inline]
+    fn forward_radix4_into_prepared(
+        dst: [&mut [u8]; 4],
+        src: [&[u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [d0, d1, d2, d3] = dst;
+        let [s0, s1, s2, s3] = src;
+        let [top, lo, hi] = nodes;
+        fused_forward_into_prepared::<F, Self>(d0, d2, s0, s2, factors, top);
+        fused_forward_into_prepared::<F, Self>(d1, d3, s1, s3, factors, top);
+        fused_forward_prepared::<F, Self>(d0, d1, factors, lo);
+        fused_forward_prepared::<F, Self>(d2, d3, factors, hi);
+    }
+
+    /// Out-of-place two fused inverse layers over four quarter buffers.
+    #[inline]
+    fn inverse_radix4_into_prepared(
+        dst: [&mut [u8]; 4],
+        src: [&[u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [d0, d1, d2, d3] = dst;
+        let [s0, s1, s2, s3] = src;
+        let [top, lo, hi] = nodes;
+        fused_inverse_into_prepared::<F, Self>(d0, d1, s0, s1, factors, lo);
+        fused_inverse_into_prepared::<F, Self>(d2, d3, s2, s3, factors, hi);
+        fused_inverse_prepared::<F, Self>(d0, d2, factors, top);
+        fused_inverse_prepared::<F, Self>(d1, d3, factors, top);
+    }
 }
 
 pub(crate) struct ScalarBackend<F>(PhantomData<fn() -> F>);
@@ -259,6 +424,186 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for GfniBackend<F> {
     fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
         x86::fused_inverse_gfni(v3_gfni_crypto_token(), low, high, coefficient);
     }
+
+    #[inline]
+    fn forward_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        x86::fused_gfni_prepared::<F, false>(
+            v3_gfni_crypto_token(),
+            low,
+            high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn inverse_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        x86::fused_gfni_prepared::<F, true>(
+            v3_gfni_crypto_token(),
+            low,
+            high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn forward_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        x86::fused_into_gfni_prepared::<F, false>(
+            v3_gfni_crypto_token(),
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn inverse_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        x86::fused_into_gfni_prepared::<F, true>(
+            v3_gfni_crypto_token(),
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn forward_radix4_prepared(
+        quarters: [&mut [u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [q0, q1, q2, q3] = quarters;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_gfni_prepared::<F, false>(
+            v3_gfni_crypto_token(),
+            [&mut *q0, &mut *q1, &mut *q2, &mut *q3],
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [top, lo, hi] = nodes;
+            fused_forward_prepared::<F, Self>(q0, q2, factors, top);
+            fused_forward_prepared::<F, Self>(q1, q3, factors, top);
+            fused_forward_prepared::<F, Self>(q0, q1, factors, lo);
+            fused_forward_prepared::<F, Self>(q2, q3, factors, hi);
+        }
+    }
+
+    #[inline]
+    fn inverse_radix4_prepared(
+        quarters: [&mut [u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [q0, q1, q2, q3] = quarters;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_gfni_prepared::<F, true>(
+            v3_gfni_crypto_token(),
+            [&mut *q0, &mut *q1, &mut *q2, &mut *q3],
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [top, lo, hi] = nodes;
+            fused_inverse_prepared::<F, Self>(q0, q1, factors, lo);
+            fused_inverse_prepared::<F, Self>(q2, q3, factors, hi);
+            fused_inverse_prepared::<F, Self>(q0, q2, factors, top);
+            fused_inverse_prepared::<F, Self>(q1, q3, factors, top);
+        }
+    }
+
+    #[inline]
+    fn forward_radix4_into_prepared(
+        dst: [&mut [u8]; 4],
+        src: [&[u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [d0, d1, d2, d3] = dst;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_into_gfni_prepared::<F, false>(
+            v3_gfni_crypto_token(),
+            [&mut *d0, &mut *d1, &mut *d2, &mut *d3],
+            src,
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [s0, s1, s2, s3] = src;
+            let [top, lo, hi] = nodes;
+            fused_forward_into_prepared::<F, Self>(d0, d2, s0, s2, factors, top);
+            fused_forward_into_prepared::<F, Self>(d1, d3, s1, s3, factors, top);
+            fused_forward_prepared::<F, Self>(d0, d1, factors, lo);
+            fused_forward_prepared::<F, Self>(d2, d3, factors, hi);
+        }
+    }
+
+    #[inline]
+    fn inverse_radix4_into_prepared(
+        dst: [&mut [u8]; 4],
+        src: [&[u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [d0, d1, d2, d3] = dst;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_into_gfni_prepared::<F, true>(
+            v3_gfni_crypto_token(),
+            [&mut *d0, &mut *d1, &mut *d2, &mut *d3],
+            src,
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [s0, s1, s2, s3] = src;
+            let [top, lo, hi] = nodes;
+            fused_inverse_into_prepared::<F, Self>(d0, d1, s0, s1, factors, lo);
+            fused_inverse_into_prepared::<F, Self>(d2, d3, s2, s3, factors, hi);
+            fused_inverse_prepared::<F, Self>(d0, d2, factors, top);
+            fused_inverse_prepared::<F, Self>(d1, d3, factors, top);
+        }
+    }
 }
 
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
@@ -275,6 +620,186 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx2Backend<F> {
     fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
         x86::fused_inverse_avx2(v3_token(), low, high, coefficient);
     }
+
+    #[inline]
+    fn forward_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        x86::fused_avx2_prepared::<F, false>(
+            v3_token(),
+            low,
+            high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn inverse_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        x86::fused_avx2_prepared::<F, true>(
+            v3_token(),
+            low,
+            high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn forward_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        x86::fused_into_avx2_prepared::<F, false>(
+            v3_token(),
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn inverse_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        x86::fused_into_avx2_prepared::<F, true>(
+            v3_token(),
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn forward_radix4_prepared(
+        quarters: [&mut [u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [q0, q1, q2, q3] = quarters;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_avx2_prepared::<F, false>(
+            v3_token(),
+            [&mut *q0, &mut *q1, &mut *q2, &mut *q3],
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [top, lo, hi] = nodes;
+            fused_forward_prepared::<F, Self>(q0, q2, factors, top);
+            fused_forward_prepared::<F, Self>(q1, q3, factors, top);
+            fused_forward_prepared::<F, Self>(q0, q1, factors, lo);
+            fused_forward_prepared::<F, Self>(q2, q3, factors, hi);
+        }
+    }
+
+    #[inline]
+    fn inverse_radix4_prepared(
+        quarters: [&mut [u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [q0, q1, q2, q3] = quarters;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_avx2_prepared::<F, true>(
+            v3_token(),
+            [&mut *q0, &mut *q1, &mut *q2, &mut *q3],
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [top, lo, hi] = nodes;
+            fused_inverse_prepared::<F, Self>(q0, q1, factors, lo);
+            fused_inverse_prepared::<F, Self>(q2, q3, factors, hi);
+            fused_inverse_prepared::<F, Self>(q0, q2, factors, top);
+            fused_inverse_prepared::<F, Self>(q1, q3, factors, top);
+        }
+    }
+
+    #[inline]
+    fn forward_radix4_into_prepared(
+        dst: [&mut [u8]; 4],
+        src: [&[u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [d0, d1, d2, d3] = dst;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_into_avx2_prepared::<F, false>(
+            v3_token(),
+            [&mut *d0, &mut *d1, &mut *d2, &mut *d3],
+            src,
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [s0, s1, s2, s3] = src;
+            let [top, lo, hi] = nodes;
+            fused_forward_into_prepared::<F, Self>(d0, d2, s0, s2, factors, top);
+            fused_forward_into_prepared::<F, Self>(d1, d3, s1, s3, factors, top);
+            fused_forward_prepared::<F, Self>(d0, d1, factors, lo);
+            fused_forward_prepared::<F, Self>(d2, d3, factors, hi);
+        }
+    }
+
+    #[inline]
+    fn inverse_radix4_into_prepared(
+        dst: [&mut [u8]; 4],
+        src: [&[u8]; 4],
+        factors: FactorView<'_, F>,
+        nodes: [usize; 3],
+    ) {
+        let [d0, d1, d2, d3] = dst;
+        let coeffs = [
+            factors.elements[nodes[0]],
+            factors.elements[nodes[1]],
+            factors.elements[nodes[2]],
+        ];
+        if !x86::radix4_into_avx2_prepared::<F, true>(
+            v3_token(),
+            [&mut *d0, &mut *d1, &mut *d2, &mut *d3],
+            src,
+            factors.x86,
+            nodes,
+            coeffs,
+        ) {
+            let [s0, s1, s2, s3] = src;
+            let [top, lo, hi] = nodes;
+            fused_inverse_into_prepared::<F, Self>(d0, d1, s0, s1, factors, lo);
+            fused_inverse_into_prepared::<F, Self>(d2, d3, s2, s3, factors, hi);
+            fused_inverse_prepared::<F, Self>(d0, d2, factors, top);
+            fused_inverse_prepared::<F, Self>(d1, d3, factors, top);
+        }
+    }
 }
 
 #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
@@ -290,6 +815,72 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Ssse3Backend<F> {
     #[inline]
     fn inverse_nonzero(low: &mut [u8], high: &mut [u8], coefficient: Elem<F>) {
         x86::fused_inverse_ssse3(v2_token(), low, high, coefficient);
+    }
+
+    #[inline]
+    fn forward_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        x86::fused_ssse3_prepared::<F, false>(
+            v2_token(),
+            low,
+            high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn inverse_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
+        x86::fused_ssse3_prepared::<F, true>(
+            v2_token(),
+            low,
+            high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn forward_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        x86::fused_into_ssse3_prepared::<F, false>(
+            v2_token(),
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
+    }
+
+    #[inline]
+    fn inverse_into_prepared(
+        dst_low: &mut [u8],
+        dst_high: &mut [u8],
+        src_low: &[u8],
+        src_high: &[u8],
+        factors: FactorView<'_, F>,
+        node: usize,
+    ) {
+        x86::fused_into_ssse3_prepared::<F, true>(
+            v2_token(),
+            dst_low,
+            dst_high,
+            src_low,
+            src_high,
+            factors.x86,
+            node,
+            factors.elements[node],
+        );
     }
 }
 
@@ -366,6 +957,120 @@ pub(crate) fn fused_inverse_backend<F: BinaryField + FieldBuffer, B: ButterflyBa
         fgf::ops::add_assign::<F>(low, high);
     } else {
         B::inverse_nonzero(low, high, coefficient);
+    }
+}
+
+/// Prepared-factor fused forward butterfly on backend `B`.
+#[inline]
+pub(crate) fn fused_forward_prepared<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
+    low: &mut [u8],
+    high: &mut [u8],
+    factors: FactorView<'_, F>,
+    node: usize,
+) {
+    debug_assert_eq!(low.len(), high.len());
+    debug_assert_eq!(low.len() % F::BYTES, 0);
+    let coefficient = factors.elements[node];
+    if coefficient.is_zero() {
+        fgf::ops::add_assign::<F>(high, low);
+    } else if coefficient.is_one() {
+        fgf::ops::add_assign::<F>(low, high);
+        fgf::ops::add_assign::<F>(high, low);
+    } else {
+        B::forward_prepared(low, high, factors, node);
+    }
+}
+
+/// Prepared-factor fused inverse butterfly on backend `B`.
+#[inline]
+pub(crate) fn fused_inverse_prepared<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
+    low: &mut [u8],
+    high: &mut [u8],
+    factors: FactorView<'_, F>,
+    node: usize,
+) {
+    debug_assert_eq!(low.len(), high.len());
+    debug_assert_eq!(low.len() % F::BYTES, 0);
+    let coefficient = factors.elements[node];
+    if coefficient.is_zero() {
+        fgf::ops::add_assign::<F>(high, low);
+    } else if coefficient.is_one() {
+        fgf::ops::add_assign::<F>(high, low);
+        fgf::ops::add_assign::<F>(low, high);
+    } else {
+        B::inverse_prepared(low, high, factors, node);
+    }
+}
+
+/// Prepared-factor out-of-place fused forward butterfly on backend `B`.
+#[inline]
+pub(crate) fn fused_forward_into_prepared<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    factors: FactorView<'_, F>,
+    node: usize,
+) {
+    debug_assert_eq!(dst_low.len(), dst_high.len());
+    debug_assert_eq!(dst_low.len(), src_low.len());
+    debug_assert_eq!(dst_low.len(), src_high.len());
+    debug_assert_eq!(dst_low.len() % F::BYTES, 0);
+    let coefficient = factors.elements[node];
+    if coefficient.is_zero() {
+        dst_low.copy_from_slice(src_low);
+        dst_high.copy_from_slice(src_high);
+        if F::DEGREE < F::STORAGE_BITS {
+            fgf::ops::canonicalize_assign::<F>(dst_low);
+            fgf::ops::canonicalize_assign::<F>(dst_high);
+        }
+        fgf::ops::add_assign::<F>(dst_high, dst_low);
+    } else if coefficient.is_one() {
+        dst_low.copy_from_slice(src_high);
+        dst_high.copy_from_slice(src_low);
+        if F::DEGREE < F::STORAGE_BITS {
+            fgf::ops::canonicalize_assign::<F>(dst_low);
+            fgf::ops::canonicalize_assign::<F>(dst_high);
+        }
+        fgf::ops::add_assign::<F>(dst_low, dst_high);
+    } else {
+        B::forward_into_prepared(dst_low, dst_high, src_low, src_high, factors, node);
+    }
+}
+
+/// Prepared-factor out-of-place fused inverse butterfly on backend `B`.
+#[inline]
+pub(crate) fn fused_inverse_into_prepared<F: BinaryField + FieldBuffer, B: ButterflyBackend<F>>(
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    factors: FactorView<'_, F>,
+    node: usize,
+) {
+    debug_assert_eq!(dst_low.len(), dst_high.len());
+    debug_assert_eq!(dst_low.len(), src_low.len());
+    debug_assert_eq!(dst_low.len(), src_high.len());
+    debug_assert_eq!(dst_low.len() % F::BYTES, 0);
+    let coefficient = factors.elements[node];
+    if coefficient.is_zero() {
+        dst_low.copy_from_slice(src_low);
+        dst_high.copy_from_slice(src_high);
+        if F::DEGREE < F::STORAGE_BITS {
+            fgf::ops::canonicalize_assign::<F>(dst_low);
+            fgf::ops::canonicalize_assign::<F>(dst_high);
+        }
+        fgf::ops::add_assign::<F>(dst_high, dst_low);
+    } else if coefficient.is_one() {
+        dst_low.copy_from_slice(src_high);
+        dst_high.copy_from_slice(src_low);
+        if F::DEGREE < F::STORAGE_BITS {
+            fgf::ops::canonicalize_assign::<F>(dst_low);
+            fgf::ops::canonicalize_assign::<F>(dst_high);
+        }
+        fgf::ops::add_assign::<F>(dst_high, dst_low);
+    } else {
+        B::inverse_into_prepared(dst_low, dst_high, src_low, src_high, factors, node);
     }
 }
 

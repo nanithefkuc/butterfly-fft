@@ -85,6 +85,10 @@ fn count_allocations(body: impl FnOnce()) -> usize {
 fn check_field<F: fgf::binary::BinaryField + FieldBuffer>(log_size: usize, row_len: usize) {
     let plan = TransformPlan::<F>::new(1 << log_size);
     let mut rows = vec![0x5Au8; plan.size() * row_len];
+    let mut dst_rows = vec![0u8; rows.len()];
+    let mut slice_bufs: Vec<Vec<u8>> = (0..plan.size()).map(|_| vec![0x5Au8; row_len]).collect();
+    let src_slice_bufs: Vec<Vec<u8>> = (0..plan.size()).map(|_| vec![0x3Cu8; row_len]).collect();
+    let src_slice_refs: Vec<&[u8]> = src_slice_bufs.iter().map(Vec::as_slice).collect();
     let mut derivative = vec![0u8; rows.len()];
     let mut values = vec![Elem::<F>::default(); plan.size()];
     let mut element_derivative = vec![Elem::<F>::default(); plan.size()];
@@ -102,9 +106,18 @@ fn check_field<F: fgf::binary::BinaryField + FieldBuffer>(log_size: usize, row_l
     monomial_to_novel_bytes_scratch(&mut rows, row_len, &plan, &mut conversion_byte_scratch);
     evaluate_bytes_scratch(&mut rows, row_len, &plan, &mut conversion_byte_scratch);
 
+    let mut slice_refs: Vec<&mut [u8]> = slice_bufs.iter_mut().map(Vec::as_mut_slice).collect();
+
     let allocations = count_allocations(|| {
         plan.forward_bytes(&mut rows, row_len);
         plan.inverse_bytes(&mut rows, row_len);
+        plan.forward_bytes_into(&mut dst_rows, &rows, row_len);
+        plan.inverse_bytes_into(&mut dst_rows, &rows, row_len);
+        plan.forward_byte_slices(&mut slice_refs);
+        plan.inverse_byte_slices(&mut slice_refs);
+        plan.forward_byte_slices_into(&mut slice_refs, &src_slice_refs);
+        plan.inverse_byte_slices_into(&mut slice_refs, &src_slice_refs);
+        plan.forward_byte_slices_range(&mut slice_refs, 0..plan.size().min(3));
         plan.derivative_into_bytes(&mut derivative, row_len, &rows);
         plan.derivative_plus_identity_bytes(&mut derivative, row_len);
         plan.forward(&mut values);

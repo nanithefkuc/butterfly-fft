@@ -9,11 +9,14 @@ use fgf::{Backend, Elem, FieldBuffer, FieldElem};
 
 use super::factors::{self, FactorTable};
 use super::walk::{
-    derivative_into_bytes_overwrite_node, forward_bytes_node, forward_bytes_range_node,
-    forward_bytes_selected_node, forward_bytes_truncated_range_node, forward_node,
+    derivative_into_bytes_overwrite_node, forward_byte_slices_into_node, forward_byte_slices_node,
+    forward_byte_slices_range_node, forward_bytes_into_node, forward_bytes_node,
+    forward_bytes_range_node, forward_bytes_selected_node, forward_bytes_truncated_range_node,
+    forward_node, inverse_byte_slices_into_node, inverse_byte_slices_node, inverse_bytes_into_node,
     inverse_bytes_node, inverse_bytes_truncated_node, inverse_node,
 };
 use crate::error::DependentBasisError;
+use crate::kernel::{FactorView, PreparedButterflyFactors};
 
 /// Largest supported transform dimension: `2^MAX_LOG_SIZE` points.
 ///
@@ -63,6 +66,8 @@ pub struct TransformPlan<F: BinaryField + FieldBuffer> {
     log_size: usize,
     /// Binary-heap node layout; root is index one.
     table: FactorTable<F>,
+    /// Backend-specific precomputed butterfly multiplier constants.
+    prepared_butterfly_factors: PreparedButterflyFactors,
     /// Derivative factors resolved once into fgf's selected backend form.
     prepared_derivative_factors: Vec<Coeff<F>>,
     /// Per-dimension conversion factors for the byte-row basis-conversion
@@ -266,10 +271,12 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             .all(|factor| factor.value().is_zero() || factor.value().is_one());
         #[cfg(not(feature = "std"))]
         let prepared_conversion_factors = Self::build_conversion_factors(&table);
+        let prepared_butterfly_factors = PreparedButterflyFactors::new::<F>(&table.factors);
         Self {
             size,
             log_size,
             table,
+            prepared_butterfly_factors,
             prepared_derivative_factors,
             #[cfg(feature = "std")]
             conversion_factors: ::std::sync::OnceLock::new(),
@@ -459,6 +466,11 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         }
     }
 
+    #[inline]
+    fn factor_view(&self) -> FactorView<'_, F> {
+        FactorView::new(&self.table.factors, &self.prepared_butterfly_factors)
+    }
+
     /// Evaluate novel-basis coefficient rows at the plan's points in place.
     ///
     /// Each row contains independent packed little-endian field-element lanes.
@@ -472,9 +484,10 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         self.check_len_bytes("TransformPlan::forward_bytes", rows.len(), row_len);
         canonicalize_padded_binary::<F>(rows);
         if self.log_size != 0 {
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
-                forward_bytes_node(rows, &self.table.factors, 1, self.log_size)
+                forward_bytes_node(rows, factors, 1, self.log_size)
             );
         }
     }
@@ -487,9 +500,181 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         self.check_len_bytes("TransformPlan::inverse_bytes", rows.len(), row_len);
         canonicalize_padded_binary::<F>(rows);
         if self.log_size != 0 {
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
-                inverse_bytes_node(rows, &self.table.factors, 1, self.log_size)
+                inverse_bytes_node(rows, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Evaluate novel-basis coefficient rows from `src` into `dst`.
+    ///
+    /// `dst` is write-only on entry: the first butterfly pass reads directly
+    /// from `src` and writes into `dst`, avoiding a separate staging copy.
+    /// Each row contains independent packed little-endian field-element lanes.
+    ///
+    /// # Panics
+    /// Panics unless both `dst` and `src` have length `size * row_len`,
+    /// `row_len` is nonzero and a multiple of the element width, and the total
+    /// byte length fits in [`usize`]. Nothing is mutated before every check
+    /// passes.
+    pub fn forward_bytes_into(&self, dst: &mut [u8], src: &[u8], row_len: usize) {
+        self.check_len_bytes("TransformPlan::forward_bytes_into: dst", dst.len(), row_len);
+        self.check_len_bytes("TransformPlan::forward_bytes_into: src", src.len(), row_len);
+        if self.log_size == 0 {
+            dst.copy_from_slice(src);
+            canonicalize_padded_binary::<F>(dst);
+        } else {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                forward_bytes_into_node(dst, src, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Inverse transform over interleaved byte rows from `src` into `dst`.
+    ///
+    /// `dst` is write-only on entry: the leaf butterfly pass reads directly
+    /// from `src` and writes into `dst`, avoiding a separate staging copy.
+    ///
+    /// # Panics
+    /// As [`TransformPlan::forward_bytes_into`].
+    pub fn inverse_bytes_into(&self, dst: &mut [u8], src: &[u8], row_len: usize) {
+        self.check_len_bytes("TransformPlan::inverse_bytes_into: dst", dst.len(), row_len);
+        self.check_len_bytes("TransformPlan::inverse_bytes_into: src", src.len(), row_len);
+        if self.log_size == 0 {
+            dst.copy_from_slice(src);
+            canonicalize_padded_binary::<F>(dst);
+        } else {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                inverse_bytes_into_node(dst, src, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Evaluate novel-basis coefficient rows held as separate slices, in place.
+    ///
+    /// Row `i` (`rows[i]`) starts as coefficient `i` and ends as evaluation `i`.
+    /// Every row must have the same nonzero byte length, a whole number of
+    /// elements.
+    ///
+    /// # Panics
+    /// Panics unless `rows.len() == size`, every row has the same nonzero
+    /// length divisible by the element width, and `size * row_len` fits in
+    /// [`usize`]. Nothing is mutated before every check passes.
+    pub fn forward_byte_slices(&self, rows: &mut [&mut [u8]]) {
+        self.check_byte_slices("TransformPlan::forward_byte_slices", rows);
+        for row in rows.iter_mut() {
+            canonicalize_padded_binary::<F>(row);
+        }
+        if self.log_size != 0 {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                forward_byte_slices_node(rows, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Inverse transform over separate row slices, in place.
+    ///
+    /// # Panics
+    /// As [`TransformPlan::forward_byte_slices`].
+    pub fn inverse_byte_slices(&self, rows: &mut [&mut [u8]]) {
+        self.check_byte_slices("TransformPlan::inverse_byte_slices", rows);
+        for row in rows.iter_mut() {
+            canonicalize_padded_binary::<F>(row);
+        }
+        if self.log_size != 0 {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                inverse_byte_slices_node(rows, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Evaluate novel-basis coefficient row slices `src` into separate
+    /// destination row slices `dst`.
+    ///
+    /// `dst` is write-only on entry: the first butterfly pass reads directly
+    /// from `src` and writes into `dst`, requiring no staging buffer.
+    ///
+    /// # Panics
+    /// Panics unless `dst.len() == size` and `src.len() == size`, every row
+    /// across both `dst` and `src` has the same nonzero length divisible by
+    /// the element width, and `size * row_len` fits in [`usize`]. Nothing is
+    /// mutated before every check passes.
+    pub fn forward_byte_slices_into(&self, dst: &mut [&mut [u8]], src: &[&[u8]]) {
+        self.check_byte_slices_into("TransformPlan::forward_byte_slices_into", dst, src);
+        if self.log_size == 0 {
+            dst[0].copy_from_slice(src[0]);
+            canonicalize_padded_binary::<F>(dst[0]);
+        } else {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                forward_byte_slices_into_node(dst, src, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Inverse transform from separate row slices `src` into `dst`.
+    ///
+    /// `dst` is write-only on entry: the leaf butterfly pass reads directly
+    /// from `src` and writes into `dst`, requiring no staging buffer.
+    ///
+    /// # Panics
+    /// As [`TransformPlan::forward_byte_slices_into`].
+    pub fn inverse_byte_slices_into(&self, dst: &mut [&mut [u8]], src: &[&[u8]]) {
+        self.check_byte_slices_into("TransformPlan::inverse_byte_slices_into", dst, src);
+        if self.log_size == 0 {
+            dst[0].copy_from_slice(src[0]);
+            canonicalize_padded_binary::<F>(dst[0]);
+        } else {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                inverse_byte_slices_into_node(dst, src, factors, 1, self.log_size)
+            );
+        }
+    }
+
+    /// Forward transform over separate row slices restricted to the contiguous
+    /// output `range` of rows; other rows are left holding intermediate values.
+    ///
+    /// # Panics
+    /// As [`TransformPlan::forward_byte_slices`], and unless
+    /// `range.start <= range.end <= size`. Nothing is mutated before every
+    /// check passes.
+    pub fn forward_byte_slices_range(&self, rows: &mut [&mut [u8]], range: Range<usize>) {
+        self.check_byte_slices("TransformPlan::forward_byte_slices_range", rows);
+        Self::validate_range(
+            "TransformPlan::forward_byte_slices_range",
+            &range,
+            self.size,
+        );
+        if !range.is_empty() {
+            for row in rows.iter_mut() {
+                canonicalize_padded_binary::<F>(row);
+            }
+        }
+        if self.log_size != 0 && !range.is_empty() {
+            let factors = self.factor_view();
+            crate::kernel::dispatch_butterfly!(
+                F,
+                forward_byte_slices_range_node(
+                    rows,
+                    factors,
+                    1,
+                    self.log_size,
+                    range.start,
+                    range.end,
+                )
             );
         }
     }
@@ -781,17 +966,10 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             canonicalize_padded_binary::<F>(rows);
         }
         if self.log_size != 0 && !selected.is_empty() {
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
-                forward_bytes_selected_node(
-                    rows,
-                    row_len,
-                    &self.table.factors,
-                    1,
-                    self.log_size,
-                    0,
-                    selected,
-                )
+                forward_bytes_selected_node(rows, row_len, factors, 1, self.log_size, 0, selected,)
             );
         }
     }
@@ -810,12 +988,13 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             canonicalize_padded_binary::<F>(rows);
         }
         if self.log_size != 0 && !range.is_empty() {
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
                 forward_bytes_range_node(
                     rows,
                     row_len,
-                    &self.table.factors,
+                    factors,
                     1,
                     self.log_size,
                     range.start,
@@ -877,12 +1056,13 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             }
         }
         if self.log_size != 0 && !range.is_empty() && active != 0 {
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
                 forward_bytes_truncated_range_node(
                     rows,
                     row_len,
-                    &self.table.factors,
+                    factors,
                     1,
                     self.log_size,
                     active,
@@ -938,12 +1118,13 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             // A one-coefficient high coset (`size == 2`) is already an
             // evaluation: the root butterfly's high output is the copy of
             // coefficient 0 at point 1.
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
                 forward_bytes_range_node(
                     rows,
                     row_len,
-                    &self.table.factors,
+                    factors,
                     3,
                     self.log_size - 1,
                     range.start,
@@ -1028,12 +1209,13 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         // affect the output; canonicalize exactly that prefix.
         canonicalize_padded_binary::<F>(&mut rows[..active * row_len]);
         if self.log_size != 0 {
+            let factors = self.factor_view();
             crate::kernel::dispatch_butterfly!(
                 F,
                 inverse_bytes_truncated_node(
                     rows,
                     row_len,
-                    &self.table.factors,
+                    factors,
                     1,
                     self.log_size,
                     active,
@@ -1078,6 +1260,51 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
             range.start,
             range.end
         );
+    }
+
+    fn check_byte_slices(&self, operation: &str, rows: &[&mut [u8]]) -> usize {
+        assert_eq!(
+            rows.len(),
+            self.size,
+            "{operation}: expected {} rows, got {}",
+            self.size,
+            rows.len()
+        );
+        let row_len = rows[0].len();
+        Self::validate_row_len(operation, row_len);
+        let _ = self
+            .size
+            .checked_mul(row_len)
+            .unwrap_or_else(|| panic!("{operation}: buffer length overflowed"));
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(
+                row.len(),
+                row_len,
+                "{operation}: row {index} length mismatch: expected {row_len} bytes, got {}",
+                row.len()
+            );
+        }
+        row_len
+    }
+
+    fn check_byte_slices_into(&self, operation: &str, dst: &[&mut [u8]], src: &[&[u8]]) -> usize {
+        let row_len = self.check_byte_slices(operation, dst);
+        assert_eq!(
+            src.len(),
+            self.size,
+            "{operation}: expected {} source rows, got {}",
+            self.size,
+            src.len()
+        );
+        for (index, row) in src.iter().enumerate() {
+            assert_eq!(
+                row.len(),
+                row_len,
+                "{operation}: source row {index} length mismatch: expected {row_len} bytes, got {}",
+                row.len()
+            );
+        }
+        row_len
     }
 }
 
