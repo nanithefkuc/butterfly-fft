@@ -6,7 +6,7 @@
 //! boundary canonicalizes them. Every test here feeds a dirty-padding copy of
 //! the same field values and requires byte-identical canonical output.
 
-mod common;
+use crate::common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

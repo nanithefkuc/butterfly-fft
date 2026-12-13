@@ -1,5 +1,3 @@
-#![cfg(feature = "std")]
-
 //! Differential coverage for the restricted execution models.
 //!
 //! Every variant is checked against the full element-domain transform, which
@@ -16,7 +14,7 @@
 //!   several levels deep, where the scratch-based tail subtraction runs.
 //! - **Sub-ranges of the high coset**, not just the whole half.
 
-mod common;
+use crate::common;
 
 use butterfly_fft::transform::TransformPlan;
 use common::{Rng, assert_panic_contains};

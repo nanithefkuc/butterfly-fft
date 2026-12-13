@@ -81,6 +81,11 @@ features = ["simd512"]
 lto = "thin"
 codegen-units = 1
 
+[profile.test]
+opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
 # Release codegen a profiler can attribute: opt-level 3 with full debug info
 # and no symbol stripping. Frame pointers come from RUSTFLAGS at profiling
 # time, since they are not a Cargo profile key.
