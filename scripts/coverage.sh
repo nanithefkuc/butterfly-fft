@@ -13,7 +13,7 @@ shift || true
 single_host_runs() {
     export CARGO_PROFILE_TEST_OPT_LEVEL=0
     local run=(cargo llvm-cov nextest --no-report --no-tests=warn)
-    cargo llvm-cov clean --workspace
+    cargo llvm-cov clean --profraw-only
     "${run[@]}" --all-features
     local tier
     for tier in ${TIERS}; do
@@ -33,8 +33,7 @@ case "${cmd}" in
     run)
         single_host_runs
         mapfile -t ignore < <(cov_ignore)
-        cargo llvm-cov report --summary-only "${ignore[@]}"
-        cargo llvm-cov report --fail-under-lines "${COV_MIN}" "${ignore[@]}"
+        cargo llvm-cov report --summary-only --fail-under-lines "${COV_MIN}" "${ignore[@]}"
         ;;
     html)
         single_host_runs
@@ -132,8 +131,7 @@ case "${cmd}" in
             done
         done
         mapfile -t ignore < <(cov_ignore)
-        cargo llvm-cov report --remap-path-prefix --summary-only "${ignore[@]}"
-        cargo llvm-cov report --remap-path-prefix --fail-under-lines "${COV_MIN}" "${ignore[@]}"
+        cargo llvm-cov report --remap-path-prefix --summary-only --fail-under-lines "${COV_MIN}" "${ignore[@]}"
         ;;
     # The identity record a shard's merge is checked against: the shard name, the
     # exact tree, and the toolchain and tool versions that produced the profraw

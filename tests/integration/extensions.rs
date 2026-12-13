@@ -1,5 +1,3 @@
-#![cfg(feature = "std")]
-
 //! Monomial-basis evaluation and interpolation over affine subspaces.
 //!
 //! A consumer holds a polynomial in the **monomial** basis and an
@@ -11,7 +9,7 @@
 //! Ground truth throughout is Horner over the monomial coefficients, which
 //! shares no code with the transform.
 
-mod common;
+use crate::common;
 
 use butterfly_fft::basis::{
     BitBasis, CantorBasis, CoordinateMap, OrderedBasis, conversion_scratch_elements,
