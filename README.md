@@ -35,16 +35,16 @@ same `fgf` release as the library so field types match:
 
 ```toml
 [dependencies]
-butterfly-fft = "=2.0.6"
-fgf = "=4.4.0"
+butterfly-fft = "=2.0.7"
+fgf = "=4.5.0"
 ```
 
 For portable `no_std` execution, plans and tables still require `alloc`:
 
 ```toml
 [dependencies]
-butterfly-fft = { version = "=2.0.6", default-features = false }
-fgf = { version = "=4.4.0", default-features = false }
+butterfly-fft = { version = "=2.0.7", default-features = false }
+fgf = { version = "=4.5.0", default-features = false }
 ```
 
 ## Quick start
