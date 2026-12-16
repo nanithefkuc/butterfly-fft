@@ -222,7 +222,7 @@ fn factor_tables(c0: Elem<Gf8Aes>, c1: Elem<Gf8Aes>, delta: Elem<Gf8Aes>) -> [Sc
 
 /// `value * coefficient` per GF(2^8) lane via the split-nibble tables, AVX2
 /// form.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn multiply_avx2(value: __m256i, table: &ScaleTable) -> __m256i {
     let low_nibbles = _mm256_and_si256(value, _mm256_set1_epi8(0x0f));
     let high_nibbles = _mm256_and_si256(_mm256_srli_epi16::<4>(value), _mm256_set1_epi8(0x0f));
@@ -238,7 +238,7 @@ fn multiply_avx2(value: __m256i, table: &ScaleTable) -> __m256i {
 
 /// `value * coefficient` per GF(2^8) lane via the split-nibble tables, SSSE3
 /// form.
-#[archmage::rite(v2, import_intrinsics)]
+#[archmage::attune(v2, import_intrinsics)]
 fn multiply_ssse3(value: __m128i, table: &ScaleTable) -> __m128i {
     let low_nibbles = _mm_and_si128(value, _mm_set1_epi8(0x0f));
     let high_nibbles = _mm_and_si128(_mm_srli_epi16::<4>(value), _mm_set1_epi8(0x0f));
@@ -250,7 +250,7 @@ fn multiply_ssse3(value: __m128i, table: &ScaleTable) -> __m128i {
 }
 
 /// `source * coefficient` for interleaved GF(2^16) elements, AVX2 form.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn scaled_vector_avx2(source: __m256i, tables: &[ScaleTable; 4]) -> __m256i {
     let swap_mask = _mm256_broadcastsi128_si256(_mm_loadu_si128(&SWAP_ADJACENT));
     let swapped = _mm256_shuffle_epi8(source, swap_mask);
@@ -273,7 +273,7 @@ fn scaled_vector_avx2(source: __m256i, tables: &[ScaleTable; 4]) -> __m256i {
 }
 
 /// `source * coefficient` for interleaved GF(2^16) elements, SSSE3 form.
-#[archmage::rite(v2, import_intrinsics)]
+#[archmage::attune(v2, import_intrinsics)]
 fn scaled_vector_ssse3(source: __m128i, tables: &[ScaleTable; 4]) -> __m128i {
     let swap_mask = _mm_loadu_si128(&SWAP_ADJACENT);
     let swapped = _mm_shuffle_epi8(source, swap_mask);
@@ -295,7 +295,7 @@ fn scaled_vector_ssse3(source: __m128i, tables: &[ScaleTable; 4]) -> __m128i {
     _mm_xor_si128(direct, crossed)
 }
 
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn radix4_forward_byte_avx2_step(
     va: __m256i,
     vb: __m256i,
@@ -316,7 +316,7 @@ fn radix4_forward_byte_avx2_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn radix4_inverse_byte_avx2_step(
     va: __m256i,
     vb: __m256i,
@@ -343,7 +343,7 @@ fn radix4_inverse_byte_avx2_step(
 
 /// Fused forward butterfly over 32-byte AVX2 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_forward_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     low: &mut [u8],
@@ -367,7 +367,7 @@ fn byte_fused_forward_avx2<F: BinaryField + FieldBuffer>(
 
 /// Fused inverse butterfly over 32-byte AVX2 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_inverse_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     low: &mut [u8],
@@ -391,7 +391,7 @@ fn byte_fused_inverse_avx2<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place fused forward butterfly over 32-byte AVX2 lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_forward_into_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     dst_low: &mut [u8],
@@ -423,7 +423,7 @@ fn byte_fused_forward_into_avx2<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place fused inverse butterfly over 32-byte AVX2 lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_inverse_into_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     dst_low: &mut [u8],
@@ -455,7 +455,7 @@ fn byte_fused_inverse_into_avx2<F: BinaryField + FieldBuffer>(
 
 /// Radix-4 forward step over 32-byte AVX2 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_radix4_forward_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     q0: &mut [u8],
@@ -494,7 +494,7 @@ fn byte_radix4_forward_avx2<F: BinaryField + FieldBuffer>(
 
 /// Radix-4 inverse step over 32-byte AVX2 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_radix4_inverse_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     q0: &mut [u8],
@@ -533,7 +533,7 @@ fn byte_radix4_inverse_avx2<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place radix-4 forward step over 32-byte AVX2 lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_radix4_forward_into_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     dst: [&mut [u8]; 4],
@@ -580,7 +580,7 @@ fn byte_radix4_forward_into_avx2<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place radix-4 inverse step over 32-byte AVX2 lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_radix4_inverse_into_avx2<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3Token,
     dst: [&mut [u8]; 4],
@@ -627,7 +627,7 @@ fn byte_radix4_inverse_into_avx2<F: BinaryField + FieldBuffer>(
 
 /// Fused forward butterfly over 16-byte SSSE3 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_forward_ssse3<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V2Token,
     low: &mut [u8],
@@ -651,7 +651,7 @@ fn byte_fused_forward_ssse3<F: BinaryField + FieldBuffer>(
 
 /// Fused inverse butterfly over 16-byte SSSE3 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_inverse_ssse3<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V2Token,
     low: &mut [u8],
@@ -675,7 +675,7 @@ fn byte_fused_inverse_ssse3<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place fused forward butterfly over 16-byte SSSE3 lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_forward_into_ssse3<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V2Token,
     dst_low: &mut [u8],
@@ -707,7 +707,7 @@ fn byte_fused_forward_into_ssse3<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place fused inverse butterfly over 16-byte SSSE3 lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn byte_fused_inverse_into_ssse3<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V2Token,
     dst_low: &mut [u8],
@@ -743,7 +743,7 @@ fn byte_fused_inverse_into_ssse3<F: BinaryField + FieldBuffer>(
 
 /// Fused forward butterfly over 32-byte AVX2 lanes, `Rijndael16` coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_forward_avx2(
     _token: archmage::X64V3Token,
     low: &mut [u8],
@@ -767,7 +767,7 @@ fn rijndael16_fused_forward_avx2(
 
 /// Fused inverse butterfly over 32-byte AVX2 lanes, `Rijndael16` coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_inverse_avx2(
     _token: archmage::X64V3Token,
     low: &mut [u8],
@@ -791,7 +791,7 @@ fn rijndael16_fused_inverse_avx2(
 
 /// Out-of-place fused forward butterfly over 32-byte AVX2 lanes, `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_forward_into_avx2(
     _token: archmage::X64V3Token,
     dst_low: &mut [u8],
@@ -823,7 +823,7 @@ fn rijndael16_fused_forward_into_avx2(
 
 /// Out-of-place fused inverse butterfly over 32-byte AVX2 lanes, `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_inverse_into_avx2(
     _token: archmage::X64V3Token,
     dst_low: &mut [u8],
@@ -855,7 +855,7 @@ fn rijndael16_fused_inverse_into_avx2(
 
 /// Fused forward butterfly over 16-byte SSSE3 lanes, `Rijndael16` coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_forward_ssse3(
     _token: archmage::X64V2Token,
     low: &mut [u8],
@@ -879,7 +879,7 @@ fn rijndael16_fused_forward_ssse3(
 
 /// Fused inverse butterfly over 16-byte SSSE3 lanes, `Rijndael16` coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_inverse_ssse3(
     _token: archmage::X64V2Token,
     low: &mut [u8],
@@ -903,7 +903,7 @@ fn rijndael16_fused_inverse_ssse3(
 
 /// Out-of-place fused forward butterfly over 16-byte SSSE3 lanes, `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_forward_into_ssse3(
     _token: archmage::X64V2Token,
     dst_low: &mut [u8],
@@ -935,7 +935,7 @@ fn rijndael16_fused_forward_into_ssse3(
 
 /// Out-of-place fused inverse butterfly over 16-byte SSSE3 lanes, `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_inverse_into_ssse3(
     _token: archmage::X64V2Token,
     dst_low: &mut [u8],
