@@ -9,6 +9,10 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- 64-byte AVX-512 + GFNI (`Backend::V4x`) additive butterfly backend behind the
+  `simd512` feature on x86-64 for AES GF(2^8), generic one-byte binary fields,
+  and `Rijndael16` (radix-2 and radix-4, in-place and out-of-place).
+  [#51](https://github.com/nanithefkuc/butterfly-fft/issues/51).
 - Out-of-place and slice-of-slices additive byte-row transforms on
   `TransformPlan` (`forward_bytes_into`, `inverse_bytes_into`,
   `forward_byte_slices`, `inverse_byte_slices`, `forward_byte_slices_into`,
