@@ -19,7 +19,7 @@ use super::scalar;
 use super::{Gf8Aes, Gf16, SWAP_ADJACENT};
 
 /// `source * coefficient` for interleaved GF(2^16) elements, GFNI form.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn scaled_vector_gfni(
     source: __m256i,
     same: __m256i,
@@ -33,12 +33,12 @@ fn scaled_vector_gfni(
 }
 
 /// `value * coefficient` per byte via `VGF2P8AFFINEQB`.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn multiply_affine_gfni(value: __m256i, map: __m256i) -> __m256i {
     _mm256_gf2p8affine_epi64_epi8::<0>(value, map)
 }
 
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn radix4_forward_gf8_aes_step(
     va: __m256i,
     vb: __m256i,
@@ -59,7 +59,7 @@ fn radix4_forward_gf8_aes_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn radix4_inverse_gf8_aes_step(
     va: __m256i,
     vb: __m256i,
@@ -80,7 +80,7 @@ fn radix4_inverse_gf8_aes_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn radix4_forward_affine_step(
     va: __m256i,
     vb: __m256i,
@@ -101,7 +101,7 @@ fn radix4_forward_affine_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn radix4_inverse_affine_step(
     va: __m256i,
     vb: __m256i,
@@ -123,7 +123,7 @@ fn radix4_inverse_affine_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn radix4_forward_rijndael16_step(
     va: __m256i,
     vb: __m256i,
@@ -149,7 +149,7 @@ fn radix4_forward_rijndael16_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn radix4_inverse_rijndael16_step(
     va: __m256i,
     vb: __m256i,
@@ -180,7 +180,7 @@ fn radix4_inverse_rijndael16_step(
 
 /// Fused forward butterfly over 32-byte GFNI lanes, AES-field coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_forward_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -204,7 +204,7 @@ pub(super) fn gf8_aes_fused_forward_gfni(
 
 /// Fused inverse butterfly over 32-byte GFNI lanes, AES-field coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_inverse_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -228,7 +228,7 @@ pub(super) fn gf8_aes_fused_inverse_gfni(
 
 /// Out-of-place fused forward butterfly over 32-byte GFNI lanes, AES-field.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_forward_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst_low: &mut [u8],
@@ -261,7 +261,7 @@ pub(super) fn gf8_aes_fused_forward_into_gfni(
 
 /// Out-of-place fused inverse butterfly over 32-byte GFNI lanes, AES-field.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_inverse_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst_low: &mut [u8],
@@ -294,7 +294,7 @@ pub(super) fn gf8_aes_fused_inverse_into_gfni(
 
 /// Radix-4 forward step over 32-byte GFNI lanes, AES-field coefficients.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_forward_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     q0: &mut [u8],
@@ -335,7 +335,7 @@ pub(super) fn gf8_aes_radix4_forward_gfni(
 
 /// Radix-4 inverse step over 32-byte GFNI lanes, AES-field coefficients.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_inverse_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     q0: &mut [u8],
@@ -376,7 +376,7 @@ pub(super) fn gf8_aes_radix4_inverse_gfni(
 
 /// Out-of-place radix-4 forward step over 32-byte GFNI lanes, AES-field.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_forward_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: [&mut [u8]; 4],
@@ -425,7 +425,7 @@ pub(super) fn gf8_aes_radix4_forward_into_gfni(
 
 /// Out-of-place radix-4 inverse step over 32-byte GFNI lanes, AES-field.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_inverse_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: [&mut [u8]; 4],
@@ -478,7 +478,7 @@ pub(super) fn gf8_aes_radix4_inverse_into_gfni(
 
 /// Fused forward butterfly over 32-byte GFNI lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_forward_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -502,7 +502,7 @@ pub(super) fn byte_fused_forward_gfni<F: BinaryField + FieldBuffer>(
 
 /// Fused inverse butterfly over 32-byte GFNI lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_inverse_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -526,7 +526,7 @@ pub(super) fn byte_fused_inverse_gfni<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place fused forward butterfly over 32-byte GFNI lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_forward_into_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     dst_low: &mut [u8],
@@ -559,7 +559,7 @@ pub(super) fn byte_fused_forward_into_gfni<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place fused inverse butterfly over 32-byte GFNI lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_inverse_into_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     dst_low: &mut [u8],
@@ -592,7 +592,7 @@ pub(super) fn byte_fused_inverse_into_gfni<F: BinaryField + FieldBuffer>(
 
 /// Radix-4 forward step over 32-byte GFNI lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_forward_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     q0: &mut [u8],
@@ -633,7 +633,7 @@ pub(super) fn byte_radix4_forward_gfni<F: BinaryField + FieldBuffer>(
 
 /// Radix-4 inverse step over 32-byte GFNI lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_inverse_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     q0: &mut [u8],
@@ -674,7 +674,7 @@ pub(super) fn byte_radix4_inverse_gfni<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place radix-4 forward step over 32-byte GFNI lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_forward_into_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: [&mut [u8]; 4],
@@ -723,7 +723,7 @@ pub(super) fn byte_radix4_forward_into_gfni<F: BinaryField + FieldBuffer>(
 
 /// Out-of-place radix-4 inverse step over 32-byte GFNI lanes, one-byte.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_inverse_into_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: [&mut [u8]; 4],
@@ -777,7 +777,7 @@ pub(super) fn byte_radix4_inverse_into_gfni<F: BinaryField + FieldBuffer>(
 /// Fused forward butterfly over 32-byte GFNI lanes, `Rijndael16`
 /// coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_forward_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -805,7 +805,7 @@ pub(super) fn rijndael16_fused_forward_gfni(
 /// Fused inverse butterfly over 32-byte GFNI lanes, `Rijndael16`
 /// coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_inverse_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -832,7 +832,7 @@ pub(super) fn rijndael16_fused_inverse_gfni(
 
 /// Out-of-place fused forward butterfly over 32-byte GFNI lanes, `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_forward_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst_low: &mut [u8],
@@ -868,7 +868,7 @@ pub(super) fn rijndael16_fused_forward_into_gfni(
 
 /// Out-of-place fused inverse butterfly over 32-byte GFNI lanes, `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_inverse_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst_low: &mut [u8],
@@ -906,7 +906,7 @@ pub(super) fn rijndael16_fused_inverse_into_gfni(
 /// `(q0, q2)` and `(q1, q3)`, then the inner butterflies with `lo` on
 /// `(q0, q1)` and `hi` on `(q2, q3)`, one load and store per lane.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_forward_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     q0: &mut [u8],
@@ -954,7 +954,7 @@ pub(super) fn rijndael16_radix4_forward_gfni(
 /// Radix-4 inverse step for `Rijndael16`, undoing
 /// [`rijndael16_radix4_forward_gfni`] with the same factors.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_inverse_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     q0: &mut [u8],
@@ -1001,7 +1001,7 @@ pub(super) fn rijndael16_radix4_inverse_gfni(
 
 /// Out-of-place radix-4 forward step for `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_forward_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: [&mut [u8]; 4],
@@ -1056,7 +1056,7 @@ pub(super) fn rijndael16_radix4_forward_into_gfni(
 
 /// Out-of-place radix-4 inverse step for `Rijndael16`.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_inverse_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: [&mut [u8]; 4],

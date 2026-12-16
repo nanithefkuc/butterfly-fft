@@ -12,7 +12,7 @@
 //! the harness already links `std` (integration tests always do), and no
 //! `std`-gated crate API is called.
 
-mod common;
+use crate::common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

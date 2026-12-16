@@ -7,7 +7,7 @@
 //! Multiplicative plans are checked against the direct DFT in `common`.
 //! Nothing here uses the implementation under test as its own oracle.
 
-mod common;
+use crate::common;
 
 use butterfly_fft::Backend;
 use butterfly_fft::basis::{
