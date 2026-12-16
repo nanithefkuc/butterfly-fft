@@ -120,10 +120,10 @@ panics through `std`'s capacity handling.
 - **NTT canonicalization:** execution canonicalizes every input lane before
   the first butterfly, so identities hold in field values and encoded bytes
   return unchanged when the input was canonical.
-- **Dependencies & `no_std`:** runtime deps are exact-pinned registry
-  releases — `fgf`, `simdispatch`, and optional `archmage` (`simd`) — chosen
-  so `fgf` resolves the same versions and one `simdispatch`, one `archmage`,
-  and one `Backend` type compile in any closure that also contains `fgf`.
+- **Dependencies & `no_std` (`U4`):** runtime deps use SemVer caret floors —
+  `fgf`, `simdispatch`, and optional `archmage` (`simd`) — so Cargo unifies one
+  compatible `simdispatch`, one `archmage`, and one `Backend` type in any
+  closure that also contains `fgf`.
   Without default features the crate is `no_std` plus `alloc`; `std` adds the
   shared plan and basis caches and `fgf` runtime support; `simd` implies
   `std`; `simd512` forwards fgf's 64-byte AVX-512 kernels to the dispatched

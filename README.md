@@ -30,21 +30,21 @@ recovery protocols, and evaluation-point-to-wire-index mappings.
 
 ## Installation
 
-The minimum supported Rust version is 1.93, edition 2024. Examples use the
-same `fgf` release as the library so field types match:
+The minimum supported Rust version is 1.93, edition 2024. Examples use compatible
+`fgf` releases so Cargo unifies one field type:
 
 ```toml
 [dependencies]
-butterfly-fft = "=2.0.7"
-fgf = "=4.5.0"
+butterfly-fft = "2.0.7"
+fgf = "4.5.0"
 ```
 
 For portable `no_std` execution, plans and tables still require `alloc`:
 
 ```toml
 [dependencies]
-butterfly-fft = { version = "=2.0.7", default-features = false }
-fgf = { version = "=4.5.0", default-features = false }
+butterfly-fft = { version = "2.0.7", default-features = false }
+fgf = { version = "4.5.0", default-features = false }
 ```
 
 ## Quick start
