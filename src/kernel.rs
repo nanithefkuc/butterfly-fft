@@ -444,25 +444,27 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
 
     #[inline]
     fn forward_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
-        x86::fused_avx512_prepared::<F, false>(
+        x86::fused_avx512_prepared::<F>(
             v4x_token(),
             low,
             high,
             factors.x86,
             node,
             factors.elements[node],
+            false,
         );
     }
 
     #[inline]
     fn inverse_prepared(low: &mut [u8], high: &mut [u8], factors: FactorView<'_, F>, node: usize) {
-        x86::fused_avx512_prepared::<F, true>(
+        x86::fused_avx512_prepared::<F>(
             v4x_token(),
             low,
             high,
             factors.x86,
             node,
             factors.elements[node],
+            true,
         );
     }
 
@@ -475,7 +477,7 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
         factors: FactorView<'_, F>,
         node: usize,
     ) {
-        x86::fused_into_avx512_prepared::<F, false>(
+        x86::fused_into_avx512_prepared::<F>(
             v4x_token(),
             dst_low,
             dst_high,
@@ -484,6 +486,7 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
             factors.x86,
             node,
             factors.elements[node],
+            false,
         );
     }
 
@@ -496,7 +499,7 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
         factors: FactorView<'_, F>,
         node: usize,
     ) {
-        x86::fused_into_avx512_prepared::<F, true>(
+        x86::fused_into_avx512_prepared::<F>(
             v4x_token(),
             dst_low,
             dst_high,
@@ -505,6 +508,7 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
             factors.x86,
             node,
             factors.elements[node],
+            true,
         );
     }
 
@@ -520,12 +524,13 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
             factors.elements[nodes[1]],
             factors.elements[nodes[2]],
         ];
-        if !x86::radix4_avx512_prepared::<F, false>(
+        if !x86::radix4_avx512_prepared::<F>(
             v4x_token(),
             [&mut *q0, &mut *q1, &mut *q2, &mut *q3],
             factors.x86,
             nodes,
             coeffs,
+            false,
         ) {
             let [top, lo, hi] = nodes;
             fused_forward_prepared::<F, Self>(q0, q2, factors, top);
@@ -547,12 +552,13 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
             factors.elements[nodes[1]],
             factors.elements[nodes[2]],
         ];
-        if !x86::radix4_avx512_prepared::<F, true>(
+        if !x86::radix4_avx512_prepared::<F>(
             v4x_token(),
             [&mut *q0, &mut *q1, &mut *q2, &mut *q3],
             factors.x86,
             nodes,
             coeffs,
+            true,
         ) {
             let [top, lo, hi] = nodes;
             fused_inverse_prepared::<F, Self>(q0, q1, factors, lo);
@@ -575,13 +581,14 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
             factors.elements[nodes[1]],
             factors.elements[nodes[2]],
         ];
-        if !x86::radix4_into_avx512_prepared::<F, false>(
+        if !x86::radix4_into_avx512_prepared::<F>(
             v4x_token(),
             [&mut *d0, &mut *d1, &mut *d2, &mut *d3],
             src,
             factors.x86,
             nodes,
             coeffs,
+            false,
         ) {
             let [s0, s1, s2, s3] = src;
             let [top, lo, hi] = nodes;
@@ -605,13 +612,14 @@ impl<F: BinaryField + FieldBuffer> ButterflyBackend<F> for Avx512Backend<F> {
             factors.elements[nodes[1]],
             factors.elements[nodes[2]],
         ];
-        if !x86::radix4_into_avx512_prepared::<F, true>(
+        if !x86::radix4_into_avx512_prepared::<F>(
             v4x_token(),
             [&mut *d0, &mut *d1, &mut *d2, &mut *d3],
             src,
             factors.x86,
             nodes,
             coeffs,
+            true,
         ) {
             let [s0, s1, s2, s3] = src;
             let [top, lo, hi] = nodes;
