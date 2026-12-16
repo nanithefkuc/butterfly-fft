@@ -14,7 +14,7 @@ use super::scalar;
 use super::{Gf8Aes, Gf16, SWAP_ADJACENT};
 
 /// `source * coefficient` for interleaved GF(2^16) elements, AVX-512 GFNI form.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn scaled_vector_avx512(
     source: __m512i,
     same: __m512i,
@@ -28,12 +28,12 @@ fn scaled_vector_avx512(
 }
 
 /// `value * coefficient` per byte via 512-bit `VGF2P8AFFINEQB`.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn multiply_affine_avx512(value: __m512i, map: __m512i) -> __m512i {
     _mm512_gf2p8affine_epi64_epi8::<0>(value, map)
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn radix4_forward_gf8_aes_step(
     va: __m512i,
     vb: __m512i,
@@ -54,7 +54,7 @@ fn radix4_forward_gf8_aes_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn radix4_inverse_gf8_aes_step(
     va: __m512i,
     vb: __m512i,
@@ -75,7 +75,7 @@ fn radix4_inverse_gf8_aes_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn radix4_forward_affine_step(
     va: __m512i,
     vb: __m512i,
@@ -96,7 +96,7 @@ fn radix4_forward_affine_step(
     (va, vb, vc, vd)
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn radix4_inverse_affine_step(
     va: __m512i,
     vb: __m512i,
@@ -118,7 +118,7 @@ fn radix4_inverse_affine_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn radix4_forward_rijndael16_step(
     va: __m512i,
     vb: __m512i,
@@ -144,7 +144,7 @@ fn radix4_forward_rijndael16_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn radix4_inverse_rijndael16_step(
     va: __m512i,
     vb: __m512i,
@@ -174,7 +174,7 @@ fn radix4_inverse_rijndael16_step(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_forward_avx512(
     _token: archmage::X64V4xToken,
     low: &mut [u8],
@@ -197,7 +197,7 @@ pub(super) fn gf8_aes_fused_forward_avx512(
 }
 
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_inverse_avx512(
     _token: archmage::X64V4xToken,
     low: &mut [u8],
@@ -220,7 +220,7 @@ pub(super) fn gf8_aes_fused_inverse_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_forward_into_avx512(
     _token: archmage::X64V4xToken,
     dst_low: &mut [u8],
@@ -252,7 +252,7 @@ pub(super) fn gf8_aes_fused_forward_into_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_inverse_into_avx512(
     _token: archmage::X64V4xToken,
     dst_low: &mut [u8],
@@ -284,7 +284,7 @@ pub(super) fn gf8_aes_fused_inverse_into_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_forward_avx512(
     _token: archmage::X64V4xToken,
     q0: &mut [u8],
@@ -324,7 +324,7 @@ pub(super) fn gf8_aes_radix4_forward_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_inverse_avx512(
     _token: archmage::X64V4xToken,
     q0: &mut [u8],
@@ -364,7 +364,7 @@ pub(super) fn gf8_aes_radix4_inverse_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_forward_into_avx512(
     _token: archmage::X64V4xToken,
     dst: [&mut [u8]; 4],
@@ -412,7 +412,7 @@ pub(super) fn gf8_aes_radix4_forward_into_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_radix4_inverse_into_avx512(
     _token: archmage::X64V4xToken,
     dst: [&mut [u8]; 4],
@@ -464,7 +464,7 @@ pub(super) fn gf8_aes_radix4_inverse_into_avx512(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_forward_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     low: &mut [u8],
@@ -487,7 +487,7 @@ pub(super) fn byte_fused_forward_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_inverse_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     low: &mut [u8],
@@ -510,7 +510,7 @@ pub(super) fn byte_fused_inverse_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_forward_into_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     dst_low: &mut [u8],
@@ -542,7 +542,7 @@ pub(super) fn byte_fused_forward_into_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_inverse_into_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     dst_low: &mut [u8],
@@ -574,7 +574,7 @@ pub(super) fn byte_fused_inverse_into_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_forward_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     q0: &mut [u8],
@@ -614,7 +614,7 @@ pub(super) fn byte_radix4_forward_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_inverse_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     q0: &mut [u8],
@@ -654,7 +654,7 @@ pub(super) fn byte_radix4_inverse_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_forward_into_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     dst: [&mut [u8]; 4],
@@ -702,7 +702,7 @@ pub(super) fn byte_radix4_forward_into_avx512<F: BinaryField + FieldBuffer>(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_radix4_inverse_into_avx512<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V4xToken,
     dst: [&mut [u8]; 4],
@@ -754,7 +754,7 @@ pub(super) fn byte_radix4_inverse_into_avx512<F: BinaryField + FieldBuffer>(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_forward_avx512(
     _token: archmage::X64V4xToken,
     low: &mut [u8],
@@ -780,7 +780,7 @@ pub(super) fn rijndael16_fused_forward_avx512(
 }
 
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_inverse_avx512(
     _token: archmage::X64V4xToken,
     low: &mut [u8],
@@ -806,7 +806,7 @@ pub(super) fn rijndael16_fused_inverse_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_forward_into_avx512(
     _token: archmage::X64V4xToken,
     dst_low: &mut [u8],
@@ -841,7 +841,7 @@ pub(super) fn rijndael16_fused_forward_into_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_inverse_into_avx512(
     _token: archmage::X64V4xToken,
     dst_low: &mut [u8],
@@ -876,7 +876,7 @@ pub(super) fn rijndael16_fused_inverse_into_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_forward_avx512(
     _token: archmage::X64V4xToken,
     q0: &mut [u8],
@@ -922,7 +922,7 @@ pub(super) fn rijndael16_radix4_forward_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_inverse_avx512(
     _token: archmage::X64V4xToken,
     q0: &mut [u8],
@@ -968,7 +968,7 @@ pub(super) fn rijndael16_radix4_inverse_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_forward_into_avx512(
     _token: archmage::X64V4xToken,
     dst: [&mut [u8]; 4],
@@ -1022,7 +1022,7 @@ pub(super) fn rijndael16_radix4_forward_into_avx512(
 }
 
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_radix4_inverse_into_avx512(
     _token: archmage::X64V4xToken,
     dst: [&mut [u8]; 4],
