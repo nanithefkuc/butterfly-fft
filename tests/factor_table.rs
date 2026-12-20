@@ -9,6 +9,7 @@ mod common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use butterfly_fft::basis::{CantorBasis, OrderedBasis};
 use butterfly_fft::internals::{self, FactorTable};
 use butterfly_fft::ntt::{NttPlan, NttScratch};
 use butterfly_fft::transform::TransformPlan;
@@ -59,27 +60,46 @@ fn factor_table_surface_is_read_only() {
 /// crossover selection picks among these very schedules.
 #[test]
 fn tuning_derivative_schedules_match_production() {
-    let mut rng = Rng(0x0123_4567_89ab_cdef);
-    let schedules: [Schedule<Gf16>; 3] = [
-        internals::derivative_into_bytes_sweep::<Gf16>,
-        internals::derivative_into_bytes_gather::<Gf16>,
-        internals::derivative_into_bytes_overwrite::<Gf16>,
-    ];
-    for (size, row_len) in [(16usize, 2usize), (64, 8), (256, 3 * 2)] {
-        let plan = TransformPlan::<Gf16>::new(size);
-        let coefficients = rng.bytes(size * row_len);
+    fn check<F: fgf::binary::BinaryField + FieldBuffer>(
+        plan: &TransformPlan<F>,
+        row_len: usize,
+        rng: &mut Rng,
+    ) {
+        let schedules: [Schedule<F>; 3] = [
+            internals::derivative_into_bytes_sweep::<F>,
+            internals::derivative_into_bytes_gather::<F>,
+            internals::derivative_into_bytes_overwrite::<F>,
+        ];
+        let coefficients = rng.bytes(plan.size() * row_len);
         let mut expected = vec![0u8; coefficients.len()];
         plan.derivative_into_bytes(&mut expected, row_len, &coefficients);
 
         for schedule in schedules {
             // A garbage preset catches missing initialization.
             let mut actual = vec![0xA5u8; coefficients.len()];
-            schedule(&mut actual, row_len, &plan, &coefficients);
+            schedule(&mut actual, row_len, plan, &coefficients);
             assert_eq!(
-                actual, expected,
-                "schedule diverged at size {size} row length {row_len}"
+                actual,
+                expected,
+                "schedule diverged for {} at size {} row length {row_len}",
+                F::NAME,
+                plan.size()
             );
         }
+    }
+
+    let mut rng = Rng(0x0123_4567_89ab_cdef);
+    for (size, row_len) in [(16usize, 2usize), (64, 8), (256, 3 * 2)] {
+        check(&TransformPlan::<Gf16>::new(size), row_len, &mut rng);
+    }
+    for (size, row_len) in [(1usize, 1usize), (16, 1), (64, 33), (16, 1024)] {
+        check(&TransformPlan::<Gf8B>::new(size), row_len, &mut rng);
+    }
+    let cantor = CantorBasis::<Gf16>::build().unwrap();
+    for (size, row_len) in [(16usize, 2usize), (64, 6)] {
+        let log_size = size.trailing_zeros() as usize;
+        let plan = TransformPlan::<Gf16>::with_basis(size, &cantor.prefix(log_size)).unwrap();
+        check(&plan, row_len, &mut rng);
     }
 }
 

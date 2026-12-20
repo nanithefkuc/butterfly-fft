@@ -211,5 +211,7 @@ fn execution_allocates_nothing() {
     check_field::<Gf4>(2, 8_192);
     check_ntt::<fgf::prime::Goldilocks>(64, 1);
     check_ntt::<fgf::prime::Goldilocks>(64, 16);
+    check_ntt::<fgf::prime::Goldilocks>(1024, 16);
+    check_ntt::<fgf::prime::Goldilocks>(16384, 1);
     check_ntt::<fgf::extension::QuadMersenne31>(64, 4);
 }
