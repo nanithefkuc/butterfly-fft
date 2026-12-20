@@ -1537,6 +1537,80 @@ mod tests {
     }
 
     #[test]
+    fn narrow_vector_direct_and_blocked_scalar_match_fused() {
+        let row_len = Goldilocks::BYTES;
+        for &(size, base_log) in &[(8usize, 2usize), (16usize, 2usize)] {
+            let plan = NttPlan::<Goldilocks>::new(size);
+            let log_size = size.trailing_zeros() as usize;
+            let mut rng = Rng(0xa5a5_5a5a ^ size as u64);
+            let mut fused = vec![0u8; size * row_len];
+            rng.bytes(&mut fused);
+            let mut direct = fused.clone();
+            let mut blocked_scalar = fused.clone();
+            let mut scratch = plan.scratch(row_len);
+
+            plan.forward_fused(&mut fused, row_len, &mut scratch);
+
+            let spec = NarrowVectorSpec {
+                row_len,
+                base_log,
+                first_vec_stage: 2,
+                leaf_tw_start: plan.stage_offsets[2],
+                stage_offsets: &plan.stage_offsets,
+                twiddles: plan.forward_twiddles.as_ref(),
+            };
+            plan.permute(&mut direct, row_len);
+            butterflies_blocked_narrow_vector_direct::<Goldilocks>(
+                &mut direct,
+                log_size,
+                &spec,
+                &mut scratch.batch_twiddles,
+                &mut scratch.batch_temp,
+            );
+            assert_eq!(fused, direct, "direct DFS mismatch at size {size}");
+
+            plan.permute(&mut blocked_scalar, row_len);
+            butterflies_blocked_scalar::<Goldilocks>(
+                &mut blocked_scalar,
+                row_len,
+                log_size,
+                base_log,
+                &plan.stage_offsets,
+                plan.forward_twiddles.as_ref(),
+            );
+            assert_eq!(
+                fused, blocked_scalar,
+                "blocked scalar mismatch at size {size}"
+            );
+        }
+        // Also cover the `first_vec_stage == base_log` leaf path directly.
+        let plan = NttPlan::<Goldilocks>::new(16);
+        let mut rng = Rng(0xc3c3_3c3c);
+        let mut fused = vec![0u8; 16 * row_len];
+        rng.bytes(&mut fused);
+        let mut direct = fused.clone();
+        let mut scratch = plan.scratch(row_len);
+        plan.forward_fused(&mut fused, row_len, &mut scratch);
+        let spec = NarrowVectorSpec {
+            row_len,
+            base_log: 2,
+            first_vec_stage: 1,
+            leaf_tw_start: plan.stage_offsets[1],
+            stage_offsets: &plan.stage_offsets,
+            twiddles: plan.forward_twiddles.as_ref(),
+        };
+        plan.permute(&mut direct, row_len);
+        butterflies_blocked_narrow_vector_direct::<Goldilocks>(
+            &mut direct,
+            4,
+            &spec,
+            &mut scratch.batch_twiddles,
+            &mut scratch.batch_temp,
+        );
+        assert_eq!(fused, direct);
+    }
+
+    #[test]
     fn twiddle_tables_match_direct_powers() {
         type Prime998 = FiniteField<998_244_353, 1>;
 
