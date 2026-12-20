@@ -7,9 +7,31 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- 64-byte AVX-512 + GFNI (`Backend::V4x`) additive butterfly backend behind the
+  `simd512` feature on x86-64 for AES GF(2^8), generic one-byte binary fields,
+  and `Rijndael16` (radix-2 and radix-4, in-place and out-of-place).
+  [#51](https://github.com/nanithefkuc/butterfly-fft/issues/51).
+- Out-of-place and slice-of-slices additive byte-row transforms on
+  `TransformPlan` (`forward_bytes_into`, `inverse_bytes_into`,
+  `forward_byte_slices`, `inverse_byte_slices`, `forward_byte_slices_into`,
+  `inverse_byte_slices_into`, and `forward_byte_slices_range`) so callers with
+  separate row buffers can transform directly without copying through
+  contiguous scratch. [#49](https://github.com/nanithefkuc/butterfly-fft/issues/49).
+
 ### Changed
 
-- Relaxed dependency requirements in `Cargo.toml` from exact (`=`) pins to SemVer caret floors and migrated x86 SIMD kernels to `#[archmage::attune]`.
+- Relaxed dependency requirements in `Cargo.toml` from exact (`=`) pins to
+  SemVer caret floors and migrated x86 SIMD kernels to `#[archmage::attune]`.
+  [#58](https://github.com/nanithefkuc/butterfly-fft/issues/58).
+- Precompute backend-specific butterfly multiplier constants when
+  `TransformPlan` is constructed instead of rebuilding them per butterfly call.
+  [#49](https://github.com/nanithefkuc/butterfly-fft/issues/49).
+- Fuse two adjacent additive butterfly layers into radix-4 steps on the GFNI
+  tier (one-byte fields and `Rijndael16`) and AVX2 tier (one-byte fields)
+  across full, range, selected, and truncated walkers.
+  [#49](https://github.com/nanithefkuc/butterfly-fft/issues/49).
 
 ## [2.0.7] - 2026-12-15
 
