@@ -19,7 +19,7 @@ use super::scalar;
 use super::{Gf8Aes, Gf16, SWAP_ADJACENT, affine_map_byte, factor_words};
 
 /// `source * coefficient` for interleaved GF(2^16) elements, GFNI form.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn scaled_vector_gfni(source: __m256i, same: i16, cross: i16) -> __m256i {
     let swap_mask = _mm256_broadcastsi128_si256(_mm_loadu_si128(&SWAP_ADJACENT));
     let swapped = _mm256_shuffle_epi8(source, swap_mask);
@@ -29,14 +29,14 @@ fn scaled_vector_gfni(source: __m256i, same: i16, cross: i16) -> __m256i {
 }
 
 /// `value * coefficient` per byte via `VGF2P8AFFINEQB`.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn multiply_affine_gfni(value: __m256i, map: __m256i) -> __m256i {
     _mm256_gf2p8affine_epi64_epi8::<0>(value, map)
 }
 
 /// Fused forward butterfly over 32-byte GFNI lanes, AES-field coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_forward_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -59,7 +59,7 @@ pub(super) fn gf8_aes_fused_forward_gfni(
 
 /// Fused inverse butterfly over 32-byte GFNI lanes, AES-field coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn gf8_aes_fused_inverse_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -82,7 +82,7 @@ pub(super) fn gf8_aes_fused_inverse_gfni(
 
 /// Fused forward butterfly over 32-byte GFNI lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_forward_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -105,7 +105,7 @@ pub(super) fn byte_fused_forward_gfni<F: BinaryField + FieldBuffer>(
 
 /// Fused inverse butterfly over 32-byte GFNI lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn byte_fused_inverse_gfni<F: BinaryField + FieldBuffer>(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -129,7 +129,7 @@ pub(super) fn byte_fused_inverse_gfni<F: BinaryField + FieldBuffer>(
 /// Fused forward butterfly over 32-byte GFNI lanes, `Rijndael16`
 /// coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_forward_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],
@@ -157,7 +157,7 @@ pub(super) fn rijndael16_fused_forward_gfni(
 /// Fused inverse butterfly over 32-byte GFNI lanes, `Rijndael16`
 /// coefficients.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(super) fn rijndael16_fused_inverse_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     low: &mut [u8],

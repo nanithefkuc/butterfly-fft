@@ -7,6 +7,10 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Relaxed dependency requirements in `Cargo.toml` from exact (`=`) pins to SemVer caret floors and migrated x86 SIMD kernels to `#[archmage::attune]`.
+
 ## [2.0.7] - 2026-12-15
 
 ### Changed
