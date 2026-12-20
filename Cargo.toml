@@ -47,7 +47,7 @@ internals = []
 # the dependency graph.
 simdispatch = { version = "0.2.1", default-features = false }
 archmage = { version = "0.9.33", optional = true }
-fgf = { version = "4.5.0", default-features = false }
+fgf = { version = "4.5.0", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }

@@ -20,10 +20,17 @@ retained as `-` so future measurements slot into the same layout.
 | Setting | Value |
 | --- | --- |
 | CPU | Intel Core i5-1135G7 (Tiger Lake) / Intel Core i7-12700K (Golden Cove) |
-| OS | Arch Linux, Linux 7.2.7-arch1-1 / - |
+| OS | Arch Linux, Linux 7.2.7-arch1-1 / Arch Linux |
 | Isolated CPU | 3 / 8 |
-| Governor | `performance` / - |
-| Resolved backends | `additive = v3_gfni_crypto`, `fgf = v4x` (binary and prime) / - |
+| Governor | `performance` / `performance` |
+| Resolved backends | `additive = v4x`, `fgf = v4x` (binary and prime) / `additive = v3_gfni_crypto`, `fgf = v3_gfni_crypto` |
+
+> **2.1.0 refresh:** Selected `ntt` (`construct/plan/{1024,65536}` and
+> `execute/forward`) and `raw_afft` (`gf16` `p{32,128,512}`, `gf8`
+> `p{32,64,128}`) rows were re-measured on both Intel Core i5-1135G7 (`v4x`)
+> and Intel Core i7-12700K (`v3_gfni_crypto`) with `fgf` 4.5.0 / Rust 1.100.1
+> under `etale-bench` (`setarch -R`, pinned core). Rows not re-measured in that
+> pass retain their 2.0.0 values and are marked accordingly on each page.
 
 ## Method
 

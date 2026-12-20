@@ -261,6 +261,56 @@ fn quad_mersenne31_noncanonical_input_matches_canonical() {
 }
 
 #[test]
+fn noncanonical_size_one_and_wide_residue_inputs_canonicalize() {
+    // Size one runs zero butterfly stages, so both directions must still
+    // canonicalize noncanonical inputs.
+    let modulus = 0xFFFF_FFFF_0000_0001u64;
+    let identity = NttPlan::<Goldilocks>::new(1);
+    let mut fwd = modulus.to_le_bytes().to_vec();
+    let mut inv = (modulus + 7).to_le_bytes().to_vec();
+    let mut scratch = identity.scratch(<Goldilocks as FieldBuffer>::BYTES);
+    identity.forward_bytes_scratch(&mut fwd, <Goldilocks as FieldBuffer>::BYTES, &mut scratch);
+    identity.inverse_bytes_scratch(&mut inv, <Goldilocks as FieldBuffer>::BYTES, &mut scratch);
+    assert_eq!(fwd, 0u64.to_le_bytes());
+    assert_eq!(inv, 7u64.to_le_bytes());
+
+    // Wide 32-bit Residue rows with noncanonical lanes (`p`, `p + k`, `u32::MAX`)
+    // exercise vector + tail paths of `butterfly_dit_stage_with` without a
+    // separate canonicalization pre-pass.
+    let p = 998_244_353u32;
+    let size = 16usize;
+    let lanes = 17usize;
+    let row_len = lanes * <Prime998 as FieldBuffer>::BYTES;
+    let root = Elem::<Prime998>::from_raw(3u64).pow((Prime998::ORDER - 1) / size as u128);
+    let plan = NttPlan::<Prime998>::with_root(size, root).expect("primitive root");
+    let mut raw = vec![0u8; size * row_len];
+    let mut canonical = vec![0u8; size * row_len];
+    let (raw_slots, _) = raw.as_chunks_mut::<4>();
+    let (canon_slots, _) = canonical.as_chunks_mut::<4>();
+    for (idx, (raw_slot, canon_slot)) in
+        raw_slots.iter_mut().zip(canon_slots.iter_mut()).enumerate()
+    {
+        let idx_u32 = u32::try_from(idx).expect("fixture fits u32");
+        let word = match idx % 4 {
+            0 => p,
+            1 => p.wrapping_add(idx_u32),
+            2 => u32::MAX,
+            _ => idx_u32,
+        };
+        *raw_slot = word.to_le_bytes();
+        let [b0, b1, b2, b3, ..] = Elem::<Prime998>::from_raw(u64::from(word))
+            .to_raw()
+            .to_le_bytes();
+        *canon_slot = [b0, b1, b2, b3];
+    }
+    assert_ne!(raw, canonical, "fixture must actually be noncanonical");
+    let mut scratch = plan.scratch(row_len);
+    plan.forward_bytes_scratch(&mut raw, row_len, &mut scratch);
+    plan.forward_bytes_scratch(&mut canonical, row_len, &mut scratch);
+    assert_eq!(raw, canonical, "wide noncanonical Residue forward diverged");
+}
+
+#[test]
 fn invalid_sizes_are_rejected() {
     for size in [3usize, 0] {
         let panic =

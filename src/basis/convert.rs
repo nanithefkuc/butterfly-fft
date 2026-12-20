@@ -436,19 +436,42 @@ fn novel_to_monomial_bytes_node<F: BinaryField + FieldBuffer>(
 
     let prepared = plan.prepared_conversion_factors(dimension - 1);
     let terms = &prepared.terms;
+    debug_assert_eq!(terms.len(), dimension);
+    let (leading, lower_terms) = terms
+        .split_last()
+        .expect("subspace polynomial must have a leading term");
+    debug_assert!(!leading.value().is_zero());
+    if dimension == 1 {
+        if !leading.value().is_one() {
+            fgf::ops::mul_assign_with::<F>(&mut values[half_bytes..], leading);
+        }
+        return;
+    }
+
     let product_source = &mut scratch[..half_bytes];
     product_source.copy_from_slice(&values[half_bytes..]);
-    values[half_bytes..].fill(0);
-    for degree in 0..half_rows {
-        let source = &product_source[row_range(degree, row_len)];
-        for (exponent, term) in terms.iter().enumerate() {
-            if term.value().is_zero() {
-                continue;
-            }
-            let target = degree
-                .checked_add(1usize << exponent)
-                .expect("coefficient row index overflow");
-            fgf::ops::mul_add_with::<F>(&mut values[row_range(target, row_len)], term, source);
+    // Write the leading term (`exponent == dimension - 1`, range `half_bytes..`)
+    // first instead of zero-filling the upper half; for a unit leading term,
+    // `values[half_bytes..]` already matches `product_source`.
+    if !leading.value().is_one() {
+        fgf::ops::mul_into_with::<F>(&mut values[half_bytes..], leading, product_source);
+    }
+    for (exponent, term) in lower_terms.iter().enumerate() {
+        let value = term.value();
+        if value.is_zero() {
+            continue;
+        }
+        let start = (1usize << exponent)
+            .checked_mul(row_len)
+            .expect("coefficient row index overflow");
+        let end = start
+            .checked_add(half_bytes)
+            .expect("coefficient row end overflow");
+        let target = &mut values[start..end];
+        if value.is_one() {
+            fgf::ops::add_assign::<F>(target, product_source);
+        } else {
+            fgf::ops::mul_add_with::<F>(target, term, product_source);
         }
     }
 }
@@ -475,31 +498,49 @@ fn monomial_to_novel_bytes_node<F: BinaryField + FieldBuffer>(
         .expect("coefficient half length overflow");
     let prepared = plan.prepared_conversion_factors(dimension - 1);
     let terms = &prepared.terms;
+    debug_assert_eq!(terms.len(), dimension);
+    let lower_terms = &terms[..dimension - 1];
     let leading_inverse = &prepared.leading_inverse;
+    let leading_is_one = leading_inverse.value().is_one();
 
+    if dimension == 1 {
+        if !leading_is_one {
+            fgf::ops::mul_assign_with::<F>(&mut values[half_bytes..], leading_inverse);
+        }
+        return;
+    }
+
+    // The leading term (`exponent == dimension - 1`) targets `degree`, which
+    // is never read again in descending order and is overwritten by `scratch`
+    // below, so only `lower_terms` need to accumulate into `values`.
     for degree in (half_rows..length_rows).rev() {
         let quotient_index = degree - half_rows;
         let quotient_range = row_range(quotient_index, row_len);
-        {
-            let quotient = &mut scratch[quotient_range.clone()];
+        let quotient = &mut scratch[quotient_range];
+        if leading_is_one {
+            quotient.copy_from_slice(&values[row_range(degree, row_len)]);
+        } else {
             fgf::ops::mul_into_with::<F>(
                 quotient,
                 leading_inverse,
                 &values[row_range(degree, row_len)],
             );
         }
-        for (exponent, term) in terms.iter().enumerate() {
-            if term.value().is_zero() {
+        let quotient = &*quotient;
+        for (exponent, term) in lower_terms.iter().enumerate() {
+            let value = term.value();
+            if value.is_zero() {
                 continue;
             }
             let target = quotient_index
                 .checked_add(1usize << exponent)
                 .expect("coefficient row index overflow");
-            fgf::ops::mul_add_with::<F>(
-                &mut values[row_range(target, row_len)],
-                term,
-                &scratch[quotient_range.clone()],
-            );
+            let destination = &mut values[row_range(target, row_len)];
+            if value.is_one() {
+                fgf::ops::add_assign::<F>(destination, quotient);
+            } else {
+                fgf::ops::mul_add_with::<F>(destination, term, quotient);
+            }
         }
     }
     values[half_bytes..].copy_from_slice(&scratch[..half_bytes]);
@@ -663,6 +704,19 @@ mod tests {
         scratch_and_byte_variants(
             &TransformPlan::<Gf16>::with_basis(32, &cantor.prefix(5)).unwrap(),
             19,
+            &mut rng,
+        );
+        // Non-unit β_0 exercises the non-identity leading factor at dimension 1
+        // alongside general sparse terms at higher dimensions.
+        let mixed: Vec<_> = (0..5)
+            .map(|index| {
+                OrderedBasis::<Gf16>::element(&BitBasis, index)
+                    .add(OrderedBasis::<Gf16>::element(&BitBasis, index + 1))
+            })
+            .collect();
+        scratch_and_byte_variants(
+            &TransformPlan::<Gf16>::with_basis(32, &mixed).unwrap(),
+            17,
             &mut rng,
         );
     }

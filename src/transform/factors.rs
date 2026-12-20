@@ -131,28 +131,41 @@ pub(crate) fn monic_subspace_polynomial<E: FieldElem>(basis: &[E]) -> Vec<E> {
     coefficients
 }
 
-/// Fill the twiddle table recursively: node `ν` at depth `dimension` with
-/// coset shift `shift` gets `W̄_dimension(shift)`. The high child shifts the
-/// coset by `β_{dimension-1}`, the basis element splitting this level.
+/// Fill the twiddle table level by level using the additivity of linearized
+/// subspace polynomials in characteristic two:
+/// `W̄_d(shift + β_k) = W̄_d(shift) + W̄_d(β_k)`.
+///
+/// At level `dimension = d + 1`, the binary-heap nodes sit contiguously at
+/// `factors[level_len..2 * level_len]` where `level_len = 2^(log_size - 1 - d)`.
+/// Doubling from `factors[level_len]` with `delta = W̄_d(β_{d + 1 + offset})`
+/// populates every node with one field addition per non-leftmost node and
+/// `L * (L - 1) / 2` basis evaluations (plus `L` when `shift` is nonzero).
 pub(crate) fn fill_factors<E: FieldElem>(
     factors: &mut [E],
     polynomials: &[NormalizedSubspacePolynomial<E>],
     basis: &[E],
-    node: usize,
-    dimension: usize,
     shift: E,
 ) {
-    factors[node] = polynomials[dimension - 1].evaluate(shift);
-    if dimension > 1 {
-        fill_factors(factors, polynomials, basis, node * 2, dimension - 1, shift);
-        fill_factors(
-            factors,
-            polynomials,
-            basis,
-            node * 2 + 1,
-            dimension - 1,
-            shift.add(basis[dimension - 1]),
-        );
+    let log_size = polynomials.len();
+    debug_assert!(basis.len() >= log_size);
+    debug_assert_eq!(factors.len(), 1usize << log_size);
+    for (d, polynomial) in polynomials.iter().enumerate() {
+        let depth = log_size - 1 - d;
+        let level_len = 1usize << depth;
+        let level = &mut factors[level_len..level_len * 2];
+        level[0] = if shift.is_zero() {
+            E::ZERO
+        } else {
+            polynomial.evaluate(shift)
+        };
+        for offset in 0..depth {
+            let step = 1usize << offset;
+            let delta = polynomial.evaluate(basis[d + 1 + offset]);
+            let (prev, rest) = level.split_at_mut(step);
+            for (dst, &src) in rest[..step].iter_mut().zip(&*prev) {
+                *dst = src.add(delta);
+            }
+        }
     }
 }
 
@@ -184,7 +197,7 @@ impl<F: BinaryField> FactorTable<F> {
             .collect();
         let mut factors = vec![Elem::<F>::ZERO; 1 << log_size];
         if log_size != 0 {
-            fill_factors(&mut factors, &polynomials, basis, 1, log_size, shift);
+            fill_factors(&mut factors, &polynomials, basis, shift);
         }
         Some(Self {
             factors,
@@ -346,37 +359,62 @@ mod tests {
         check::<Gf16>(&mut 0x0bad_f00d);
     }
 
-    /// Shift propagation through `fill_factors`: the root twiddle is
-    /// `W̄_log(shift)`, and children thread the coset shift as expected.
-    #[test]
-    fn shifted_table_matches_polynomial_evaluations() {
-        fn check<F: BinaryField>() {
-            let log_size = 4;
-            let basis = bit_basis::<F>(log_size);
-            let polynomials = subspace_polynomials(&basis).unwrap();
-            // The unshifted root twiddle vanishes (zero lies in the subspace).
-            let plain = FactorTable::<F>::build(log_size, &basis, Elem::<F>::ZERO).unwrap();
-            assert!(plain.factors[1].is_zero());
-            // An arbitrary coset shift lands at the root and propagates.
-            let shift = basis[0].add(basis[2]);
-            let table = FactorTable::<F>::build(log_size, &basis, shift).unwrap();
-            assert_eq!(
-                table.factors[1],
-                polynomials[log_size - 1].evaluate(shift),
-                "root twiddle"
-            );
-            assert_eq!(
-                table.factors[2],
-                polynomials[log_size - 2].evaluate(shift),
-                "low child"
-            );
-            assert_eq!(
-                table.factors[3],
-                polynomials[log_size - 2].evaluate(shift.add(basis[log_size - 1])),
-                "high child"
+    /// Direct recursive `evaluate(shift)` reference for every node in the
+    /// binary-heap twiddle table.
+    fn fill_factors_reference<E: FieldElem>(
+        factors: &mut [E],
+        polynomials: &[NormalizedSubspacePolynomial<E>],
+        basis: &[E],
+        node: usize,
+        dimension: usize,
+        shift: E,
+    ) {
+        factors[node] = polynomials[dimension - 1].evaluate(shift);
+        if dimension > 1 {
+            fill_factors_reference(factors, polynomials, basis, node * 2, dimension - 1, shift);
+            fill_factors_reference(
+                factors,
+                polynomials,
+                basis,
+                node * 2 + 1,
+                dimension - 1,
+                shift.add(basis[dimension - 1]),
             );
         }
-        check::<Gf8B>();
-        check::<Gf16>();
+    }
+
+    /// Shift propagation through `fill_factors`: every node in the table
+    /// matches direct `W̄_d(shift)` evaluation across sizes, shifts, and bases.
+    #[test]
+    fn shifted_table_matches_polynomial_evaluations() {
+        fn check_basis<F: BinaryField>(basis: &[Elem<F>], shift: Elem<F>) {
+            let log_size = basis.len();
+            let polynomials = subspace_polynomials(basis).unwrap();
+            let table = FactorTable::<F>::build(log_size, basis, shift).unwrap();
+            let mut expected = vec![Elem::<F>::ZERO; 1 << log_size];
+            fill_factors_reference(&mut expected, &polynomials, basis, 1, log_size, shift);
+            assert_eq!(table.factors, expected, "table mismatch at log {log_size}");
+        }
+        fn check<F: BinaryField + FieldBuffer>(state: &mut u32) {
+            for log_size in 1..=6usize {
+                let basis = bit_basis::<F>(log_size);
+                check_basis::<F>(&basis, Elem::<F>::ZERO);
+                assert!(
+                    FactorTable::<F>::build(log_size, &basis, Elem::<F>::ZERO)
+                        .unwrap()
+                        .factors[1]
+                        .is_zero()
+                );
+                let shift = random_element::<F>(state);
+                check_basis::<F>(&basis, shift);
+            }
+            // Custom non-bit basis with nonzero shift.
+            let raw = bit_basis::<F>(5);
+            let mixed: Vec<_> = (0..4).map(|index| raw[index].add(raw[index + 1])).collect();
+            check_basis::<F>(&mixed, Elem::<F>::ZERO);
+            check_basis::<F>(&mixed, random_element::<F>(state));
+        }
+        check::<Gf8B>(&mut 0x1234_5678);
+        check::<Gf16>(&mut 0x8765_4321);
     }
 }

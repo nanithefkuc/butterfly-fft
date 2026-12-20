@@ -888,12 +888,12 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
         row_len: usize,
         coefficients: &[u8],
     ) {
+        let mut levels = [0usize; MAX_LOG_SIZE];
         let mut values = [Elem::<F>::ZERO; MAX_LOG_SIZE];
         let mut sources: [&[u8]; MAX_LOG_SIZE] = [&[]; MAX_LOG_SIZE];
         for destination in 0..self.size {
             let start = destination * row_len;
             let output = &mut derivative[start..start + row_len];
-            output.fill(0);
 
             let mut count = 0;
             for (level, &factor) in self.table.derivative_factors.iter().enumerate() {
@@ -902,11 +902,45 @@ impl<F: BinaryField + FieldBuffer> TransformPlan<F> {
                     continue;
                 }
                 let source_start = (destination | bit) * row_len;
+                levels[count] = level;
                 values[count] = factor;
                 sources[count] = &coefficients[source_start..source_start + row_len];
                 count += 1;
             }
-            ops::mul_add_gather::<F>(output, &values[..count], &sources[..count]);
+            if count == 0 {
+                output.fill(0);
+            } else if self.derivative_factors_trivial {
+                output.copy_from_slice(sources[0]);
+                if count > 1 {
+                    ops::add_gather::<F>(output, &sources[1..count]);
+                }
+            } else if count == 1 {
+                ops::mul_into_with::<F>(
+                    output,
+                    &self.prepared_derivative_factors[levels[0]],
+                    sources[0],
+                );
+            } else if F::BYTES == 1 {
+                ops::mul_into_gather::<F>(output, &values[..count], &sources[..count]);
+            } else if count == 2 {
+                ops::mul_into_with::<F>(
+                    output,
+                    &self.prepared_derivative_factors[levels[0]],
+                    sources[0],
+                );
+                ops::mul_add_with::<F>(
+                    output,
+                    &self.prepared_derivative_factors[levels[1]],
+                    sources[1],
+                );
+            } else {
+                // `fgf` 4.5.0 does not specialize `mul_into_gather` for wider
+                // binary towers (it falls back to single-source `mul_into` plus
+                // `mul_add` passes over `output`), whereas `mul_add_gather` uses
+                // its register-blocked multi-source gather.
+                output.fill(0);
+                ops::mul_add_gather::<F>(output, &values[..count], &sources[..count]);
+            }
         }
         canonicalize_padded_binary::<F>(derivative);
     }

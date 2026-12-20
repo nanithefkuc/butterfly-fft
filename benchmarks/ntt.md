@@ -7,7 +7,17 @@ winning value per row in the FastECC comparison. See
 [BENCHMARKS.md](../BENCHMARKS.md) for host details, build flags, and
 reproduction commands.
 
-## Plan construction
+## Plan construction (2.1.0 refresh)
+
+Method: `NttPlan::new` (Tiger Lake `v4x` / Golden Cove `v3_gfni_crypto`,
+`fgf` 4.5.0, paired `etale-bench` medians).
+
+| Field | 1024 (µs) | 65536 (µs) |
+| --- | ---: | ---: |
+| Goldilocks | 5.38 / 3.02 | 1125 / 714 |
+| QuadMersenne31 | 6.52 / 3.36 | 1191 / 465 |
+
+## Plan construction (2.0.0 baseline)
 
 Method: `NttPlan::new`. Columns are domain point counts.
 
@@ -25,7 +35,35 @@ Method: `NttPlan::scratch` for a 64-point plan across independent lane counts.
 | Goldilocks | 43.1 / - | 56.7 / - | 145 / - |
 | QuadMersenne31 | 45.1 / - | 57.8 / - | 172 / - |
 
-## Execution
+## Execution (2.1.0 refresh — forward)
+
+Methods: `NttPlan::forward_bytes_scratch` with `simd512` enabled
+(Tiger Lake `v4x` / Golden Cove `v3_gfni_crypto`, `fgf` 4.5.0, paired
+`etale-bench` medians).
+
+### Goldilocks (forward, 2.1.0)
+
+| Size | lanes 1 (Melem/s) | lanes 4 (Melem/s) | lanes 16 (Melem/s) |
+| ---: | ---: | ---: | ---: |
+| 64 | 65.1 / 127 | 178 / 356 | 396 / 443 |
+| 256 | 48.8 / 91.6 | 132 / 251 | 291 / 313 |
+| 1024 | 46.0 / 70.4 | 103 / 196 | 212 / 235 |
+| 4096 | 43.5 / 65.6 | 84.9 / 153 | 174 / 193 |
+| 16384 | 40.4 / 54.7 | 70.9 / 128 | 134 / 142 |
+| 65536 | 37.8 / 49.1 | 60.8 / 97.8 | 111 / 118 |
+
+### QuadMersenne31 (forward, 2.1.0)
+
+| Size | lanes 1 (Melem/s) | lanes 4 (Melem/s) | lanes 16 (Melem/s) |
+| ---: | ---: | ---: | ---: |
+| 64 | 39.2 / 87.2 | 163 / 347 | 356 / 535 |
+| 256 | 38.1 / 81.7 | 125 / 268 | 259 / 391 |
+| 1024 | 36.7 / 75.1 | 95.7 / 218 | 195 / 296 |
+| 4096 | 34.9 / 71.4 | 79.5 / 160 | 164 / 232 |
+| 16384 | 32.7 / 61.1 | 67.2 / 136 | 136 / 170 |
+| 65536 | 30.2 / 56.1 | 57.7 / 109 | 110 / 142 |
+
+## Execution (2.0.0 baseline)
 
 Methods: `NttPlan::forward_bytes_scratch` and `NttPlan::inverse_bytes_scratch`
 with `simd512` enabled (`fgf` resolves `V4x` on Tiger Lake).

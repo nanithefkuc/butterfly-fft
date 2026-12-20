@@ -22,6 +22,16 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Precompute and cache-block narrow-row and `Backend::V2` NTT stages with
+  pre-encoded leaf twiddles while routing wide non-scalar rows through
+  `fgf::ops::butterfly_dit_stage_with`, and parallelize twiddle-table
+  construction with interleaved power chains, top-down stage striding, and a
+  branchless bit-reversal recurrence.
+  [#59](https://github.com/nanithefkuc/butterfly-fft/issues/59).
+- Avoid redundant element copying and allocation when constructing additive
+  basis conversion plans and derivative tables, and improve loop locality in
+  basis conversion helpers.
+  [#60](https://github.com/nanithefkuc/butterfly-fft/issues/60).
 - Relaxed dependency requirements in `Cargo.toml` from exact (`=`) pins to
   SemVer caret floors and migrated x86 SIMD kernels to `#[archmage::attune]`.
   [#58](https://github.com/nanithefkuc/butterfly-fft/issues/58).

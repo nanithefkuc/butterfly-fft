@@ -2,21 +2,26 @@
 
 use ::alloc::vec::Vec;
 
-use fgf::ops::{self, Coeff};
+use fgf::ops::{self, Coeff, CoeffVec, CoeffVecRef};
 use fgf::{Backend, Elem, Field, FieldBuffer, FieldElem, HasGenerator};
 
 use crate::error::InvalidRootError;
 use crate::transform::MAX_LOG_SIZE as TABLE_LOG_CAP;
 
-/// Row-length boundary selecting the lane-tiled batched schedule below and
-/// the packed schedule at or above. Forced packed execution at shorter rows
-/// keeps the per-pair control path.
-const BATCHED_ROW_MAX: usize = 128;
+/// Minimum row length in bytes for routing the cache-blocked schedule
+/// through `fgf::ops::butterfly_dit_stage_with` instead of the scalar
+/// in-register stage loops on non-scalar backends.
+const VECTOR_STAGE_MIN_BYTES: usize = 32;
 
-/// Region bytes — twiddles and row products — that one batch of the
-/// batched or packed run schedule may occupy; a wider single row is a batch
-/// on its own. Both run schedules bound their regions by this value; the
-/// `BENCHMARKS.md` Method table records the measurement protocol.
+/// Working-set byte budget for one leaf of the cache-blocked recursive
+/// schedule. Blocks wider than this split recursively so each leaf's
+/// stages remain cache-resident and each merge stage runs right after its
+/// child halves finish.
+const CACHE_BLOCK_BYTES: usize = 32 * 1024;
+
+/// Region bytes that one batch scratch allocation covers; a wider single
+/// row is a batch on its own. Retained so [`NttScratch`] keeps its batch
+/// capacity contract for callers reusing scratch across plans.
 const BATCH_BYTES: usize = 64 * 1024;
 
 /// Reusable row temporary for [`NttPlan::forward_bytes_scratch`] and
@@ -61,10 +66,11 @@ pub struct NttPlan<F: FieldBuffer> {
     permutation: Vec<usize>,
     /// Start of each stage's twiddle run inside the flat tables.
     stage_offsets: Vec<usize>,
-    /// Flat `size - 1` powers of `root`, stage by stage.
-    forward_twiddles: Vec<Coeff<F>>,
-    /// The same table built from `root^-1`.
-    inverse_twiddles: Vec<Coeff<F>>,
+    /// Flat `size - 1` powers of `root`, stage by stage, prepared once for
+    /// the host backend.
+    forward_twiddles: CoeffVec<F>,
+    /// The same table for `root^-1`, derived from the largest forward stage.
+    inverse_twiddles: CoeffVec<F>,
     /// Prepared `size^-1`, applied by the inverse transform.
     inverse_scale: Coeff<F>,
 }
@@ -172,7 +178,7 @@ fn validate_scratch<F: FieldBuffer>(
         F::BYTES
     );
     assert!(
-        scratch.row_len >= row_len,
+        scratch.row_len >= row_len && scratch.row.len() >= row_len,
         "{operation}: scratch too small: need {row_len} row bytes, have {}",
         scratch.row_len
     );
@@ -183,7 +189,7 @@ fn validate_scratch<F: FieldBuffer>(
         .checked_mul(row_len)
         .unwrap_or_else(|| panic!("{operation}: scratch batch length overflowed"));
     assert!(
-        scratch.batch_temp.len() >= needed,
+        scratch.batch_temp.len() >= needed && scratch.batch_twiddles.len() >= needed,
         "{operation}: scratch batch too small: need {needed} bytes, have {}",
         scratch.batch_temp.len()
     );
@@ -273,10 +279,8 @@ impl<F: FieldBuffer> NttPlan<F> {
 
         let permutation = bit_reversal(size, log_size, operation);
         let stage_offsets = stage_offsets(log_size, operation);
-        let twiddle_count = size - 1;
-        let forward_twiddles = twiddle_table::<F>(size, log_size, root, twiddle_count, operation);
-        let inverse_twiddles =
-            twiddle_table::<F>(size, log_size, root.inv(), twiddle_count, operation);
+        let (forward_twiddles, inverse_twiddles) =
+            build_twiddle_tables::<F>(size, log_size, root, operation);
         let inverse_scale = Coeff::new(embedded.inv());
 
         Self {
@@ -337,8 +341,11 @@ impl<F: FieldBuffer> NttPlan<F> {
             row_len,
             scratch,
         );
-        ops::canonicalize_assign::<F>(rows);
-        self.butterflies(rows, row_len, &self.forward_twiddles, scratch);
+        if self.size == 1 {
+            ops::canonicalize_assign::<F>(rows);
+            return;
+        }
+        self.butterflies(rows, row_len, self.forward_twiddles.as_ref(), scratch);
     }
 
     /// Inverse transform, in place, over `size` rows of `row_len` bytes.
@@ -355,8 +362,11 @@ impl<F: FieldBuffer> NttPlan<F> {
             row_len,
             scratch,
         );
-        ops::canonicalize_assign::<F>(rows);
-        self.butterflies(rows, row_len, &self.inverse_twiddles, scratch);
+        if self.size == 1 {
+            ops::canonicalize_assign::<F>(rows);
+            return;
+        }
+        self.butterflies(rows, row_len, self.inverse_twiddles.as_ref(), scratch);
         ops::mul_assign_with(rows, &self.inverse_scale);
     }
 
@@ -373,32 +383,22 @@ impl<F: FieldBuffer> NttPlan<F> {
     }
 
     /// Bit-reversal permutation followed by `log_size` butterfly stages
-    /// through the selected schedule.
+    /// through the cache-blocked fused schedule.
     ///
     /// `row_len` is nonzero and a whole number of elements, `rows` is
-    /// `size * row_len` bytes, and `scratch` holds at least one row: all
-    /// established by [`NttPlan::validate`].
+    /// `size * row_len` bytes, and `size > 1`: all established by
+    /// [`NttPlan::validate`] and the identity early return in the callers.
+    /// Every stage kernel guarantees canonical output lanes from any raw
+    /// decodable input, so no separate canonicalization pre-pass runs.
     fn butterflies(
         &self,
         rows: &mut [u8],
         row_len: usize,
-        twiddles: &[Coeff<F>],
+        twiddles: CoeffVecRef<'_, F>,
         scratch: &mut NttScratch,
     ) {
         self.permute(rows, row_len);
-        // The schedule is a pure function of the row geometry and the
-        // resolved backend. Scalar backends run the fused register form at
-        // every row width. Vector backends run the lane-tiled batched
-        // schedule below `BATCHED_ROW_MAX` and the packed schedule at or
-        // above it; packed wide rows use the row-run form over the same
-        // batch regions.
-        if fgf::backend_for::<F>() == Backend::Scalar {
-            self.butterflies_fused(rows, row_len, twiddles);
-        } else if row_len < BATCHED_ROW_MAX {
-            self.butterflies_batched(rows, row_len, twiddles, scratch);
-        } else {
-            self.butterflies_packed(rows, row_len, twiddles, scratch);
-        }
+        self.butterflies_batched(rows, row_len, twiddles, scratch);
     }
 
     /// Swap rows into bit-reversed order, in place.
@@ -414,116 +414,86 @@ impl<F: FieldBuffer> NttPlan<F> {
     /// `log_size` butterfly stages with each element pair held in registers.
     ///
     /// Every butterfly computes `low' = low + t·high` and
-    /// `high' = low − t·high` one element at a time: no scratch row, no
-    /// whole-row copy, and one backend-independent walk per stage. Operand
-    /// bytes are canonical before the first stage, and every store writes a
-    /// canonical element, so the invariant holds stage after stage. Geometry
-    /// is established by [`NttPlan::validate`].
-    fn butterflies_fused(&self, rows: &mut [u8], row_len: usize, twiddles: &[Coeff<F>]) {
+    /// `high' = low − t·high` one element at a time, skipping the multiply
+    /// when `t == 1`: no scratch row, no whole-row copy, and one
+    /// backend-independent walk per stage. Every store writes a canonical
+    /// element regardless of raw input encoding. Geometry is established by
+    /// [`NttPlan::validate`].
+    fn butterflies_fused(&self, rows: &mut [u8], row_len: usize, twiddles: CoeffVecRef<'_, F>) {
         for (stage, &base) in self.stage_offsets.iter().enumerate() {
             let half = 1usize << stage;
-            butterfly_stage_fused::<F>(rows, row_len, half, &twiddles[base..base + half]);
+            let stage_twiddles = twiddles
+                .slice(base..base + half)
+                .expect("stage twiddles in bounds");
+            butterfly_stage_fused::<F>(rows, row_len, half, stage_twiddles);
         }
     }
 
-    /// The packed op-call butterfly form. The narrow forced-packed branch
-    /// preserves the per-pair control: one prepared multiply, one row copy,
-    /// and packed add and subtract per pair through `scratch.row`. At or
-    /// above [`BATCHED_ROW_MAX`] with a multi-row batch, each half splits
-    /// into row runs with [`batch_rows`]; a run fills its slice of
-    /// `scratch.batch_temp` with one broadcast multiply per high row, then
-    /// copies, adds, and subtracts the whole run. Also exposed as a tuning
+    /// Straight iterative fused stage schedule using
+    /// [`ops::butterfly_dit_stage_with`].
+    ///
+    /// Runs every stage in ascending order over the whole buffer with the
+    /// plan's prepared twiddle table, avoiding repeated coefficient
+    /// preparation and multi-pass row temporaries. Exposed as a tuning
     /// control through the internals facade.
-    fn butterflies_packed(
-        &self,
-        rows: &mut [u8],
-        row_len: usize,
-        twiddles: &[Coeff<F>],
-        scratch: &mut NttScratch,
-    ) {
+    fn butterflies_packed(&self, rows: &mut [u8], row_len: usize, twiddles: CoeffVecRef<'_, F>) {
         for (stage, &base) in self.stage_offsets.iter().enumerate() {
             let half = 1usize << stage;
-            let stage_twiddles = &twiddles[base..base + half];
-            let run_rows = batch_rows(row_len, half);
-            // Narrow forced-packed calls and single-row batches keep the
-            // per-pair control path and its row temporary.
-            if row_len < BATCHED_ROW_MAX || run_rows == 1 {
-                butterfly_stage_packed::<F>(
-                    rows,
-                    row_len,
-                    half,
-                    stage_twiddles,
-                    &mut scratch.row[..row_len],
-                );
-            } else {
-                butterfly_stage_packed_runs::<F>(
-                    rows,
-                    row_len,
-                    half,
-                    run_rows,
-                    stage_twiddles,
-                    &mut scratch.batch_temp,
-                );
-            }
+            let stage_twiddles = twiddles
+                .slice(base..base + half)
+                .expect("stage twiddles in bounds");
+            ops::butterfly_dit_stage_with::<F>(rows, row_len, stage_twiddles);
         }
     }
 
-    /// The batched region-pass schedule: the same stages, pairs, and
-    /// twiddles as [`NttPlan::butterflies_packed`]. Stages whose block half
-    /// reaches [`batched_region_min_bytes`] tile a row run's twiddles
-    /// across its lanes in `batch_twiddles`, form the run product in
-    /// `batch_temp` — written fully before the subtract and add passes read
-    /// it — and apply the packed copy, subtract, and add to the whole run;
-    /// narrower stages run the in-register fused butterfly. Runs never
-    /// cross a block: the low and high regions of one block are contiguous,
-    /// those of consecutive blocks are not. Both this schedule and the wide
-    /// packed row-run schedule bound their regions by [`BATCH_BYTES`].
-    /// Geometry is established by [`NttPlan::validate`], and the batch
-    /// regions by [`NttPlan::forward_batched`].
-    // `as_chunks_mut::<F::BYTES>()` would need a const generic argument
-    // depending on `F`, which stable Rust does not accept.
-    #[allow(clippy::chunks_exact_to_as_chunks)]
+    /// Cache-blocked recursive butterfly schedule.
+    ///
+    /// Computes the exact same `log_size` stages as
+    /// [`NttPlan::butterflies_packed`], but splits blocks larger than
+    /// [`CACHE_BLOCK_BYTES`] recursively so leaf stages stay cache-resident
+    /// and each merge stage executes immediately after its children finish.
+    /// Backends with fused vector stage kernels at `row_len` run
+    /// [`ops::butterfly_dit_stage_with`]; non-scalar backends without fused
+    /// stage kernels at `row_len` run SIMD elementwise stages with pre-encoded
+    /// twiddles; scalar backends run paired in-register radix-4 stages with
+    /// unit-twiddle skips. Geometry is established by [`NttPlan::validate`].
     fn butterflies_batched(
         &self,
         rows: &mut [u8],
         row_len: usize,
-        twiddles: &[Coeff<F>],
+        twiddles: CoeffVecRef<'_, F>,
         scratch: &mut NttScratch,
     ) {
-        for (stage, &base) in self.stage_offsets.iter().enumerate() {
-            let half = 1usize << stage;
-            let half_bytes = half * row_len;
-            if half_bytes < batched_region_min_bytes::<F>() {
-                butterfly_stage_fused::<F>(rows, row_len, half, &twiddles[base..base + half]);
-                continue;
-            }
-            let run_rows = batch_rows(row_len, half);
-            let run_bytes = run_rows * row_len;
-            for block in rows.chunks_exact_mut(half_bytes * 2) {
-                let (lows, highs) = block.split_at_mut(half_bytes);
-                let NttScratch {
-                    batch_temp,
-                    batch_twiddles,
-                    ..
-                } = scratch;
-                let temp = &mut batch_temp[..run_bytes];
-                let expanded = &mut batch_twiddles[..run_bytes];
-                let runs = lows
-                    .chunks_exact_mut(run_bytes)
-                    .zip(highs.chunks_exact_mut(run_bytes));
-                for (run, (low_run, high_run)) in runs.enumerate() {
-                    for (r, tw_row) in expanded.chunks_exact_mut(row_len).enumerate() {
-                        let twiddle = twiddles[base + run * run_rows + r].value();
-                        for slot in tw_row.chunks_exact_mut(F::BYTES) {
-                            F::encode(slot, twiddle);
-                        }
-                    }
-                    ops::mul_elementwise_into::<F>(temp, expanded, high_run);
-                    high_run.copy_from_slice(low_run);
-                    ops::sub_assign::<F>(high_run, temp);
-                    ops::add_assign::<F>(low_run, temp);
-                }
-            }
+        let log_size = self.stage_offsets.len();
+        let block_rows_cap = (CACHE_BLOCK_BYTES / row_len).max(2);
+        let base_log = block_rows_cap.ilog2() as usize;
+        if fgf::backend_for::<F>() == Backend::Scalar {
+            butterflies_blocked_scalar::<F>(
+                rows,
+                row_len,
+                log_size,
+                base_log,
+                &self.stage_offsets,
+                twiddles,
+            );
+        } else if has_fused_vector_stage::<F>(row_len) {
+            butterflies_blocked_vector::<F>(
+                rows,
+                row_len,
+                log_size,
+                base_log,
+                &self.stage_offsets,
+                twiddles,
+            );
+        } else {
+            butterflies_blocked_narrow_vector::<F>(
+                rows,
+                row_len,
+                log_size,
+                &self.stage_offsets,
+                twiddles,
+                scratch,
+            );
         }
     }
 }
@@ -535,9 +505,12 @@ impl<F: FieldBuffer> NttPlan<F> {
     /// `internals` facade only.
     pub(crate) fn forward_fused(&self, rows: &mut [u8], row_len: usize, scratch: &mut NttScratch) {
         self.validate("NttPlan::forward_fused", rows.len(), row_len, scratch);
-        ops::canonicalize_assign::<F>(rows);
+        if self.size == 1 {
+            ops::canonicalize_assign::<F>(rows);
+            return;
+        }
         self.permute(rows, row_len);
-        self.butterflies_fused(rows, row_len, &self.forward_twiddles);
+        self.butterflies_fused(rows, row_len, self.forward_twiddles.as_ref());
     }
 
     /// Tuning-only forward transform forced through
@@ -546,9 +519,12 @@ impl<F: FieldBuffer> NttPlan<F> {
     /// `internals` facade only.
     pub(crate) fn forward_packed(&self, rows: &mut [u8], row_len: usize, scratch: &mut NttScratch) {
         self.validate("NttPlan::forward_packed", rows.len(), row_len, scratch);
-        ops::canonicalize_assign::<F>(rows);
+        if self.size == 1 {
+            ops::canonicalize_assign::<F>(rows);
+            return;
+        }
         self.permute(rows, row_len);
-        self.butterflies_packed(rows, row_len, &self.forward_twiddles, scratch);
+        self.butterflies_packed(rows, row_len, self.forward_twiddles.as_ref());
     }
 
     /// Tuning-only forward transform forced through
@@ -563,33 +539,40 @@ impl<F: FieldBuffer> NttPlan<F> {
         scratch: &mut NttScratch,
     ) {
         self.validate("NttPlan::forward_batched", rows.len(), row_len, scratch);
-        let needed = batch_rows(row_len, self.size >> 1) * row_len;
-        assert!(
-            scratch.batch_temp.len() >= needed,
-            "NttPlan::forward_batched: scratch batch too small: need {needed} bytes, have {}",
-            scratch.batch_temp.len()
-        );
-        ops::canonicalize_assign::<F>(rows);
+        if self.size == 1 {
+            ops::canonicalize_assign::<F>(rows);
+            return;
+        }
         self.permute(rows, row_len);
-        self.butterflies_batched(rows, row_len, &self.forward_twiddles, scratch);
+        self.butterflies_batched(rows, row_len, self.forward_twiddles.as_ref(), scratch);
     }
 }
 
-/// `permutation[i]` is `i` with its low `log_size` bits reversed, built by
-/// incrementing a reversed counter so no width-dependent shift is needed.
+/// Whether `fgf::ops::butterfly_dit_stage_with` dispatches to a fused vector
+/// kernel for field `F` at `row_len` bytes.
+fn has_fused_vector_stage<F: FieldBuffer>(row_len: usize) -> bool {
+    row_len >= VECTOR_STAGE_MIN_BYTES
+        && matches!(
+            fgf::backend_for::<F>(),
+            Backend::V3 | Backend::V3GfniCrypto | Backend::V4 | Backend::V4x
+        )
+}
+
+/// `permutation[i]` is `i` with its low `log_size` bits reversed, computed
+/// from the half-index recurrence without a bit-scanning inner loop.
 fn bit_reversal(size: usize, log_size: usize, operation: &str) -> Vec<usize> {
     let mut permutation = Vec::new();
     reserve(&mut permutation, size, operation, "table");
     debug_assert_eq!(size, 1usize << log_size);
-    let mut reversed = 0usize;
-    for _ in 0..size {
-        permutation.push(reversed);
-        let mut bit = size >> 1;
-        while bit != 0 && reversed & bit != 0 {
-            reversed ^= bit;
-            bit >>= 1;
+    if log_size == 0 {
+        permutation.push(0);
+    } else {
+        let high_bit = 1usize << (log_size - 1);
+        permutation.push(0);
+        for i in 1..size {
+            let rev = (permutation[i >> 1] >> 1) | ((i & 1) * high_bit);
+            permutation.push(rev);
         }
-        reversed |= bit;
     }
     permutation
 }
@@ -620,18 +603,534 @@ fn batch_rows(row_len: usize, half: usize) -> usize {
     half.min(1 << cap.ilog2())
 }
 
+/// Cache-blocked recursive traversal calling [`ops::butterfly_dit_stage_with`].
+fn butterflies_blocked_vector<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    log_block: usize,
+    base_log: usize,
+    stage_offsets: &[usize],
+    twiddles: CoeffVecRef<'_, F>,
+) {
+    if log_block <= base_log || log_block <= 1 {
+        for (stage, &base) in stage_offsets[..log_block].iter().enumerate() {
+            let half = 1usize << stage;
+            let stage_twiddles = twiddles
+                .slice(base..base + half)
+                .expect("stage twiddles in bounds");
+            ops::butterfly_dit_stage_with::<F>(rows, row_len, stage_twiddles);
+        }
+        return;
+    }
+    let mid = rows.len() / 2;
+    let (left, right) = rows.split_at_mut(mid);
+    let child_log = log_block - 1;
+    butterflies_blocked_vector::<F>(left, row_len, child_log, base_log, stage_offsets, twiddles);
+    butterflies_blocked_vector::<F>(right, row_len, child_log, base_log, stage_offsets, twiddles);
+    let half = 1usize << child_log;
+    let base = stage_offsets[child_log];
+    let stage_twiddles = twiddles
+        .slice(base..base + half)
+        .expect("stage twiddles in bounds");
+    ops::butterfly_dit_stage_with::<F>(rows, row_len, stage_twiddles);
+}
+
+/// Encode `stage_twiddles` across `row_len`-byte rows into `dst`.
+fn encode_stage_twiddles<F: FieldBuffer>(
+    dst: &mut [u8],
+    stage_twiddles: CoeffVecRef<'_, F>,
+    row_len: usize,
+) {
+    debug_assert_eq!(dst.len(), stage_twiddles.len() * row_len);
+    if row_len == F::BYTES {
+        for (slot, tw) in dst.chunks_exact_mut(F::BYTES).zip(stage_twiddles.values()) {
+            F::encode(slot, tw);
+        }
+    } else {
+        for (tw_row, tw) in dst.chunks_exact_mut(row_len).zip(stage_twiddles.values()) {
+            F::encode(&mut tw_row[..F::BYTES], tw);
+            let mut filled = F::BYTES;
+            while filled < row_len {
+                let copy_len = filled.min(row_len - filled);
+                tw_row.copy_within(..copy_len, filled);
+                filled += copy_len;
+            }
+        }
+    }
+}
+
+/// Execute stages `0..stage_limit` via paired in-register radix-4 steps and
+/// any odd trailing radix-2 stage.
+fn run_scalar_stages<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    stage_limit: usize,
+    stage_offsets: &[usize],
+    twiddles: CoeffVecRef<'_, F>,
+) {
+    let mut stage = 0usize;
+    while stage + 1 < stage_limit {
+        run_radix4_stage::<F>(rows, row_len, stage, stage_offsets, twiddles);
+        stage += 2;
+    }
+    if stage < stage_limit {
+        let half = 1usize << stage;
+        let base = stage_offsets[stage];
+        let stage_twiddles = twiddles
+            .slice(base..base + half)
+            .expect("stage twiddles in bounds");
+        butterfly_stage_fused::<F>(rows, row_len, half, stage_twiddles);
+    }
+}
+
+/// Apply one SIMD elementwise butterfly stage over a single block of
+/// `2 * half` rows, splitting into power-of-two row runs bounded by
+/// `tw_buf` and `temp_buf`.
+fn narrow_vector_merge_stage<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    half: usize,
+    stage_twiddles: CoeffVecRef<'_, F>,
+    tw_buf: &mut [u8],
+    temp_buf: &mut [u8],
+) {
+    let cap = (tw_buf.len().min(temp_buf.len()) / row_len).max(1);
+    let run_rows = half.min(1usize << cap.ilog2());
+    let run_bytes = run_rows * row_len;
+    let half_bytes = half * row_len;
+    let temp = &mut temp_buf[..run_bytes];
+    let expanded = &mut tw_buf[..run_bytes];
+    let (lows, highs) = rows.split_at_mut(half_bytes);
+    let runs = lows
+        .chunks_exact_mut(run_bytes)
+        .zip(highs.chunks_exact_mut(run_bytes));
+    for (run, (low_run, high_run)) in runs.enumerate() {
+        let start = run * run_rows;
+        let tw_slice = stage_twiddles
+            .slice(start..start + run_rows)
+            .expect("merge run twiddles in bounds");
+        encode_stage_twiddles::<F>(expanded, tw_slice, row_len);
+        ops::mul_elementwise_into::<F>(temp, expanded, high_run);
+        high_run.copy_from_slice(low_run);
+        ops::sub_assign::<F>(high_run, temp);
+        ops::add_assign::<F>(low_run, temp);
+    }
+}
+
+/// Shared read-only parameters for the cache-blocked narrow-vector schedule.
+struct NarrowVectorSpec<'a, F: FieldBuffer> {
+    row_len: usize,
+    base_log: usize,
+    first_vec_stage: usize,
+    leaf_tw_start: usize,
+    stage_offsets: &'a [usize],
+    twiddles: CoeffVecRef<'a, F>,
+}
+
+/// Execute leaf stages `0..leaf_log`, reading pre-encoded twiddles for
+/// `first_vec_stage..leaf_log` from `leaf_tw_buf`.
+fn narrow_vector_leaf_preencoded<F: FieldBuffer>(
+    rows: &mut [u8],
+    leaf_log: usize,
+    spec: &NarrowVectorSpec<'_, F>,
+    leaf_tw_buf: &[u8],
+    temp_buf: &mut [u8],
+) {
+    run_scalar_stages::<F>(
+        rows,
+        spec.row_len,
+        spec.first_vec_stage.min(leaf_log),
+        spec.stage_offsets,
+        spec.twiddles,
+    );
+    for (stage, &base) in spec
+        .stage_offsets
+        .iter()
+        .enumerate()
+        .take(leaf_log)
+        .skip(spec.first_vec_stage)
+    {
+        let half = 1usize << stage;
+        let half_bytes = half * spec.row_len;
+        let tw_off = (base - spec.leaf_tw_start) * spec.row_len;
+        let expanded = &leaf_tw_buf[tw_off..tw_off + half_bytes];
+        let temp = &mut temp_buf[..half_bytes];
+        for block in rows.chunks_exact_mut(half_bytes * 2) {
+            let (low_run, high_run) = block.split_at_mut(half_bytes);
+            ops::mul_elementwise_into::<F>(temp, expanded, high_run);
+            high_run.copy_from_slice(low_run);
+            ops::sub_assign::<F>(high_run, temp);
+            ops::add_assign::<F>(low_run, temp);
+        }
+    }
+}
+
+/// Execute leaf stages `0..leaf_log`, encoding each vector stage once into
+/// `tw_buf` before looping over the leaf's blocks.
+fn narrow_vector_leaf_direct<F: FieldBuffer>(
+    rows: &mut [u8],
+    leaf_log: usize,
+    spec: &NarrowVectorSpec<'_, F>,
+    tw_buf: &mut [u8],
+    temp_buf: &mut [u8],
+) {
+    run_scalar_stages::<F>(
+        rows,
+        spec.row_len,
+        spec.first_vec_stage.min(leaf_log),
+        spec.stage_offsets,
+        spec.twiddles,
+    );
+    for (stage, &base) in spec
+        .stage_offsets
+        .iter()
+        .enumerate()
+        .take(leaf_log)
+        .skip(spec.first_vec_stage)
+    {
+        let half = 1usize << stage;
+        let half_bytes = half * spec.row_len;
+        let stage_twiddles = spec
+            .twiddles
+            .slice(base..base + half)
+            .expect("stage twiddles in bounds");
+        let expanded = &mut tw_buf[..half_bytes];
+        encode_stage_twiddles::<F>(expanded, stage_twiddles, spec.row_len);
+        let temp = &mut temp_buf[..half_bytes];
+        for block in rows.chunks_exact_mut(half_bytes * 2) {
+            let (low_run, high_run) = block.split_at_mut(half_bytes);
+            ops::mul_elementwise_into::<F>(temp, expanded, high_run);
+            high_run.copy_from_slice(low_run);
+            ops::sub_assign::<F>(high_run, temp);
+            ops::add_assign::<F>(low_run, temp);
+        }
+    }
+}
+
+/// Recursive cache-blocked DFS using pre-encoded leaf twiddles.
+fn butterflies_blocked_narrow_vector_preencoded<F: FieldBuffer>(
+    rows: &mut [u8],
+    log_block: usize,
+    spec: &NarrowVectorSpec<'_, F>,
+    leaf_tw_buf: &[u8],
+    merge_tw_buf: &mut [u8],
+    temp_buf: &mut [u8],
+) {
+    if log_block <= spec.base_log || log_block <= 1 {
+        narrow_vector_leaf_preencoded::<F>(rows, log_block, spec, leaf_tw_buf, temp_buf);
+        return;
+    }
+    let mid = rows.len() / 2;
+    let (left, right) = rows.split_at_mut(mid);
+    let child_log = log_block - 1;
+    butterflies_blocked_narrow_vector_preencoded::<F>(
+        left,
+        child_log,
+        spec,
+        leaf_tw_buf,
+        merge_tw_buf,
+        temp_buf,
+    );
+    butterflies_blocked_narrow_vector_preencoded::<F>(
+        right,
+        child_log,
+        spec,
+        leaf_tw_buf,
+        merge_tw_buf,
+        temp_buf,
+    );
+    let half = 1usize << child_log;
+    let base = spec.stage_offsets[child_log];
+    let stage_twiddles = spec
+        .twiddles
+        .slice(base..base + half)
+        .expect("stage twiddles in bounds");
+    narrow_vector_merge_stage::<F>(
+        rows,
+        spec.row_len,
+        half,
+        stage_twiddles,
+        merge_tw_buf,
+        temp_buf,
+    );
+}
+
+/// Recursive cache-blocked DFS encoding each leaf's vector stages directly.
+fn butterflies_blocked_narrow_vector_direct<F: FieldBuffer>(
+    rows: &mut [u8],
+    log_block: usize,
+    spec: &NarrowVectorSpec<'_, F>,
+    tw_buf: &mut [u8],
+    temp_buf: &mut [u8],
+) {
+    if log_block <= spec.base_log || log_block <= 1 {
+        narrow_vector_leaf_direct::<F>(rows, log_block, spec, tw_buf, temp_buf);
+        return;
+    }
+    let mid = rows.len() / 2;
+    let (left, right) = rows.split_at_mut(mid);
+    let child_log = log_block - 1;
+    butterflies_blocked_narrow_vector_direct::<F>(left, child_log, spec, tw_buf, temp_buf);
+    butterflies_blocked_narrow_vector_direct::<F>(right, child_log, spec, tw_buf, temp_buf);
+    let half = 1usize << child_log;
+    let base = spec.stage_offsets[child_log];
+    let stage_twiddles = spec
+        .twiddles
+        .slice(base..base + half)
+        .expect("stage twiddles in bounds");
+    narrow_vector_merge_stage::<F>(rows, spec.row_len, half, stage_twiddles, tw_buf, temp_buf);
+}
+
+/// Pre-encode leaf vector stages `spec.first_vec_stage..spec.base_log` once
+/// into `leaf_tw_buf`.
+fn preencode_leaf_twiddles<F: FieldBuffer>(leaf_tw_buf: &mut [u8], spec: &NarrowVectorSpec<'_, F>) {
+    for (stage, &base) in spec
+        .stage_offsets
+        .iter()
+        .enumerate()
+        .take(spec.base_log)
+        .skip(spec.first_vec_stage)
+    {
+        let half = 1usize << stage;
+        let tw_off = (base - spec.leaf_tw_start) * spec.row_len;
+        let stage_twiddles = spec
+            .twiddles
+            .slice(base..base + half)
+            .expect("stage twiddles in bounds");
+        encode_stage_twiddles::<F>(
+            &mut leaf_tw_buf[tw_off..tw_off + half * spec.row_len],
+            stage_twiddles,
+            spec.row_len,
+        );
+    }
+}
+
+/// Cache-blocked SIMD schedule for non-scalar backends without fused stage
+/// kernels at `row_len` (narrow rows on AVX2/AVX-512, or any row on SSE4.2).
+///
+/// Tiny early stages below `max(32, 2 * F::BYTES)` bytes use paired scalar
+/// radix-4 / unit-twiddle butterflies; wider stages run packed
+/// `ops::mul_elementwise_into`, `sub_assign`, and `add_assign` with leaf
+/// twiddles pre-encoded once into `scratch.batch_twiddles` whenever space
+/// permits.
+fn butterflies_blocked_narrow_vector<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    log_size: usize,
+    stage_offsets: &[usize],
+    twiddles: CoeffVecRef<'_, F>,
+    scratch: &mut NttScratch,
+) {
+    let min_vec_bytes = 32usize.max(F::BYTES * 2);
+    let first_vec_stage = (0..log_size)
+        .find(|&stage| (1usize << stage) * row_len >= min_vec_bytes)
+        .unwrap_or(log_size);
+    let base_log = ((CACHE_BLOCK_BYTES / row_len).max(2).ilog2() as usize).min(log_size);
+    let leaf_tw_start = if first_vec_stage < base_log {
+        stage_offsets[first_vec_stage]
+    } else {
+        (1usize << base_log) - 1
+    };
+    let spec = NarrowVectorSpec {
+        row_len,
+        base_log,
+        first_vec_stage,
+        leaf_tw_start,
+        stage_offsets,
+        twiddles,
+    };
+    if log_size <= base_log {
+        narrow_vector_leaf_direct::<F>(
+            rows,
+            log_size,
+            &spec,
+            &mut scratch.batch_twiddles,
+            &mut scratch.batch_temp,
+        );
+        return;
+    }
+    let leaf_tw_bytes = (((1usize << base_log) - 1) - leaf_tw_start) * row_len;
+    if leaf_tw_bytes > 0 && scratch.batch_twiddles.len() >= leaf_tw_bytes + row_len {
+        let (leaf_tw_buf, merge_tw_buf) = scratch.batch_twiddles.split_at_mut(leaf_tw_bytes);
+        preencode_leaf_twiddles::<F>(leaf_tw_buf, &spec);
+        if log_size == base_log + 1 {
+            let (left, right) = rows.split_at_mut(rows.len() / 2);
+            narrow_vector_leaf_preencoded::<F>(
+                left,
+                base_log,
+                &spec,
+                leaf_tw_buf,
+                &mut scratch.batch_temp,
+            );
+            narrow_vector_leaf_preencoded::<F>(
+                right,
+                base_log,
+                &spec,
+                leaf_tw_buf,
+                &mut scratch.batch_temp,
+            );
+            let half = 1usize << base_log;
+            let base = stage_offsets[base_log];
+            let stage_twiddles = twiddles
+                .slice(base..base + half)
+                .expect("stage twiddles in bounds");
+            narrow_vector_merge_stage::<F>(
+                rows,
+                row_len,
+                half,
+                stage_twiddles,
+                &mut scratch.batch_twiddles,
+                &mut scratch.batch_temp,
+            );
+        } else {
+            butterflies_blocked_narrow_vector_preencoded::<F>(
+                rows,
+                log_size,
+                &spec,
+                leaf_tw_buf,
+                merge_tw_buf,
+                &mut scratch.batch_temp,
+            );
+        }
+    } else {
+        butterflies_blocked_narrow_vector_direct::<F>(
+            rows,
+            log_size,
+            &spec,
+            &mut scratch.batch_twiddles,
+            &mut scratch.batch_temp,
+        );
+    }
+}
+
+/// Cache-blocked recursive traversal using paired in-register radix-4 stages
+/// with unit-twiddle skips for scalar backends.
+fn butterflies_blocked_scalar<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    log_block: usize,
+    base_log: usize,
+    stage_offsets: &[usize],
+    twiddles: CoeffVecRef<'_, F>,
+) {
+    if log_block <= base_log || log_block <= 1 {
+        run_scalar_stages::<F>(rows, row_len, log_block, stage_offsets, twiddles);
+        return;
+    }
+    if log_block >= base_log + 2 {
+        let quarter = rows.len() / 4;
+        let child_log = log_block - 2;
+        let (first_half, second_half) = rows.split_at_mut(2 * quarter);
+        let (q0, q1) = first_half.split_at_mut(quarter);
+        let (q2, q3) = second_half.split_at_mut(quarter);
+        butterflies_blocked_scalar::<F>(q0, row_len, child_log, base_log, stage_offsets, twiddles);
+        butterflies_blocked_scalar::<F>(q1, row_len, child_log, base_log, stage_offsets, twiddles);
+        butterflies_blocked_scalar::<F>(q2, row_len, child_log, base_log, stage_offsets, twiddles);
+        butterflies_blocked_scalar::<F>(q3, row_len, child_log, base_log, stage_offsets, twiddles);
+        run_radix4_stage::<F>(rows, row_len, child_log, stage_offsets, twiddles);
+    } else {
+        let mid = rows.len() / 2;
+        let (left, right) = rows.split_at_mut(mid);
+        let child_log = log_block - 1;
+        butterflies_blocked_scalar::<F>(
+            left,
+            row_len,
+            child_log,
+            base_log,
+            stage_offsets,
+            twiddles,
+        );
+        butterflies_blocked_scalar::<F>(
+            right,
+            row_len,
+            child_log,
+            base_log,
+            stage_offsets,
+            twiddles,
+        );
+        let half = 1usize << child_log;
+        let base = stage_offsets[child_log];
+        let stage_twiddles = twiddles
+            .slice(base..base + half)
+            .expect("stage twiddles in bounds");
+        butterfly_stage_fused::<F>(rows, row_len, half, stage_twiddles);
+    }
+}
+
+/// Fused in-register pair of consecutive radix-2 DIT stages (`stage` and
+/// `stage + 1`), cutting row loads and stores in half across the pair and
+/// skipping multiplications for unit twiddles.
+fn run_radix4_stage<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    stage: usize,
+    stage_offsets: &[usize],
+    twiddles: CoeffVecRef<'_, F>,
+) {
+    let quarter = 1usize << stage;
+    let base0 = stage_offsets[stage];
+    let base1 = stage_offsets[stage + 1];
+    let tw0 = twiddles
+        .slice(base0..base0 + quarter)
+        .expect("stage twiddles in bounds");
+    let tw1_lo = twiddles
+        .slice(base1..base1 + quarter)
+        .expect("next stage low twiddles in bounds");
+    let tw1_hi = twiddles
+        .slice(base1 + quarter..base1 + 2 * quarter)
+        .expect("next stage high twiddles in bounds");
+    let lanes = row_len / F::BYTES;
+    let quarter_bytes = quarter * row_len;
+    for block in rows.chunks_exact_mut(4 * quarter_bytes) {
+        let (first_half, second_half) = block.split_at_mut(2 * quarter_bytes);
+        let (q0, q1) = first_half.split_at_mut(quarter_bytes);
+        let (q2, q3) = second_half.split_at_mut(quarter_bytes);
+        let quads = q0
+            .chunks_exact_mut(row_len)
+            .zip(q1.chunks_exact_mut(row_len))
+            .zip(q2.chunks_exact_mut(row_len))
+            .zip(q3.chunks_exact_mut(row_len));
+        let tws = tw0.values().zip(tw1_lo.values()).zip(tw1_hi.values());
+        for ((((r0, r1), r2), r3), ((t0, t1), t2)) in quads.zip(tws) {
+            let t0_one = t0.is_one();
+            let t1_one = t1.is_one();
+            for lane in 0..lanes {
+                let at = lane * F::BYTES;
+                let end = at + F::BYTES;
+                let x0 = F::decode(&r0[at..end]);
+                let x1 = F::decode(&r1[at..end]);
+                let x2 = F::decode(&r2[at..end]);
+                let x3 = F::decode(&r3[at..end]);
+                let a = if t0_one { x1 } else { x1.mul(t0) };
+                let b = if t0_one { x3 } else { x3.mul(t0) };
+                let u0 = x0.add(a);
+                let u1 = x0.sub(a);
+                let u2 = x2.add(b);
+                let u3 = x2.sub(b);
+                let c = if t1_one { u2 } else { u2.mul(t1) };
+                let d = u3.mul(t2);
+                F::encode(&mut r0[at..end], u0.add(c));
+                F::encode(&mut r2[at..end], u0.sub(c));
+                F::encode(&mut r1[at..end], u1.add(d));
+                F::encode(&mut r3[at..end], u1.sub(d));
+            }
+        }
+    }
+}
+
 /// One butterfly stage with each element pair held in registers.
 ///
 /// `rows` holds blocks of `half` low rows followed by `half` high rows,
 /// each row `row_len` bytes; `stage_twiddles` holds one twiddle per row
 /// pair. Every butterfly computes `low' = low + t·high` and
-/// `high' = low − t·high` one element at a time, with no scratch row and
-/// no whole-row copy. Geometry is established by [`NttPlan::validate`].
+/// `high' = low − t·high` one element at a time, skipping the multiply
+/// when `t == 1`, with no scratch row and no whole-row copy. Geometry is
+/// established by [`NttPlan::validate`].
 fn butterfly_stage_fused<F: FieldBuffer>(
     rows: &mut [u8],
     row_len: usize,
     half: usize,
-    stage_twiddles: &[Coeff<F>],
+    stage_twiddles: CoeffVecRef<'_, F>,
 ) {
     let lanes = row_len / F::BYTES;
     let half_bytes = half * row_len;
@@ -639,122 +1138,99 @@ fn butterfly_stage_fused<F: FieldBuffer>(
         let (lows, highs) = block.split_at_mut(half_bytes);
         let pairs = lows
             .chunks_exact_mut(row_len)
-            .zip(highs.chunks_exact_mut(row_len));
-        for (offset, (low, high)) in pairs.enumerate() {
-            let twiddle = stage_twiddles[offset].value();
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(stage_twiddles.values());
+        for ((low, high), twiddle) in pairs {
+            let is_unit = twiddle.is_one();
             for lane in 0..lanes {
                 let at = lane * F::BYTES;
-                let u = F::decode(&low[at..at + F::BYTES]);
-                let v = F::decode(&high[at..at + F::BYTES]);
-                let w = if twiddle == Elem::<F>::ONE {
-                    v
-                } else {
-                    v.mul(twiddle)
-                };
-                F::encode(&mut low[at..at + F::BYTES], u.add(w));
-                F::encode(&mut high[at..at + F::BYTES], u.sub(w));
+                let end = at + F::BYTES;
+                let u = F::decode(&low[at..end]);
+                let v = F::decode(&high[at..end]);
+                let w = if is_unit { v } else { v.mul(twiddle) };
+                F::encode(&mut low[at..end], u.add(w));
+                F::encode(&mut high[at..end], u.sub(w));
             }
         }
     }
 }
 
-/// One packed stage with one multiply, copy, add, and subtract per pair.
+/// Build both forward and inverse flat twiddle tables from `root`.
 ///
-/// `rows` holds blocks of `half` low rows followed by `half` high rows,
-/// each row `row_len` bytes; `stage_twiddles` holds one twiddle per pair.
-/// `temp` is a row-length workspace. Every butterfly multiplies the high
-/// row into `temp`, copies the low row over the high row, then accumulates
-/// the addition into the low row and the subtraction into the high row.
-fn butterfly_stage_packed<F: FieldBuffer>(
-    rows: &mut [u8],
-    row_len: usize,
-    half: usize,
-    stage_twiddles: &[Coeff<F>],
-    temp: &mut [u8],
-) {
-    let half_bytes = half * row_len;
-    for block in rows.chunks_exact_mut(half_bytes * 2) {
-        let (lows, highs) = block.split_at_mut(half_bytes);
-        let pairs = lows
-            .chunks_exact_mut(row_len)
-            .zip(highs.chunks_exact_mut(row_len));
-        for (offset, (low, high)) in pairs.enumerate() {
-            ops::mul_into_with(&mut *temp, &stage_twiddles[offset], high);
-            high.copy_from_slice(low);
-            ops::add_assign::<F>(low, temp);
-            ops::sub_assign::<F>(high, temp);
-        }
-    }
-}
-
-/// One packed stage over row runs.
-///
-/// `rows` holds the same blocks as [`butterfly_stage_packed`]; `run_rows`
-/// divides `half`, and `batch_temp` holds at least `run_rows * row_len`
-/// bytes. A run fills its slice of `batch_temp` with one broadcast multiply
-/// per high row, then copies the low run over the high run, adds the
-/// product into the low run, and subtracts it from the high run.
-fn butterfly_stage_packed_runs<F: FieldBuffer>(
-    rows: &mut [u8],
-    row_len: usize,
-    half: usize,
-    run_rows: usize,
-    stage_twiddles: &[Coeff<F>],
-    batch_temp: &mut [u8],
-) {
-    let half_bytes = half * row_len;
-    let run_bytes = run_rows * row_len;
-    let temp = &mut batch_temp[..run_bytes];
-    for block in rows.chunks_exact_mut(half_bytes * 2) {
-        let (lows, highs) = block.split_at_mut(half_bytes);
-        let runs = lows
-            .chunks_exact_mut(run_bytes)
-            .zip(highs.chunks_exact_mut(run_bytes));
-        for (run, (low_run, high_run)) in runs.enumerate() {
-            for (r, high_row) in high_run.chunks_exact_mut(row_len).enumerate() {
-                let at = r * row_len;
-                let twiddle = &stage_twiddles[run * run_rows + r];
-                ops::mul_into_with(&mut temp[at..at + row_len], twiddle, high_row);
-            }
-            high_run.copy_from_slice(low_run);
-            ops::add_assign::<F>(low_run, temp);
-            ops::sub_assign::<F>(high_run, temp);
-        }
-    }
-}
-
-/// Minimum block-half byte width at which the batched schedule runs region
-/// passes instead of the fused stage butterfly.
-#[inline]
-fn batched_region_min_bytes<F: FieldBuffer>() -> usize {
-    32usize.max(F::BYTES * 2)
-}
-
-/// Flat per-stage powers of `root`, prepared for the host backend.
-///
-/// Stage `s` (transform length `2^(s+1)`) stores `w^0 … w^(2^s - 1)` for
-/// `w = root^(size / 2^(s+1))`, so the whole table is `size - 1` entries.
-fn twiddle_table<F: FieldBuffer>(
+/// Only the largest forward stage (`half = size / 2`) multiplies by `root`
+/// repeatedly (`half - 1` field multiplications total). Every earlier stage
+/// strides through that final stage, and the largest inverse stage reverses
+/// and negates entries `1..half` using `root^(size / 2) = -1` (since `root`
+/// has exact order `size`, and `size >= 2` occurs only in odd
+/// characteristic).
+fn build_twiddle_tables<F: FieldBuffer>(
     size: usize,
     log_size: usize,
     root: Elem<F>,
-    capacity: usize,
     operation: &str,
-) -> Vec<Coeff<F>> {
-    let mut table = Vec::new();
-    reserve(&mut table, capacity, operation, "table");
-    for stage in 0..log_size {
-        let half = 1usize << stage;
-        let step = root.pow(u128::from(
-            u64::try_from(size / (half * 2)).expect("twiddle step fits u64"),
-        ));
-        let mut power = Elem::<F>::ONE;
-        for _ in 0..half {
-            table.push(Coeff::new(power));
-            power = power.mul(step);
+) -> (CoeffVec<F>, CoeffVec<F>) {
+    if log_size == 0 {
+        return (CoeffVec::new(&[]), CoeffVec::new(&[]));
+    }
+    let twiddle_count = size - 1;
+    let half = size >> 1;
+    let last_base = half - 1;
+    let mut elems = Vec::new();
+    reserve(&mut elems, twiddle_count, operation, "table");
+    elems.resize(twiddle_count, Elem::<F>::ONE);
+
+    let dst = &mut elems[last_base + 1..twiddle_count];
+    let r2 = root.mul(root);
+    let r4 = r2.mul(r2);
+    let mut p0 = root;
+    let mut p1 = r2;
+    let mut p2 = r2.mul(root);
+    let mut p3 = r4;
+    let (chunks, remainder) = dst.as_chunks_mut::<4>();
+    for chunk in chunks {
+        chunk[0] = p0;
+        chunk[1] = p1;
+        chunk[2] = p2;
+        chunk[3] = p3;
+        p0 = p0.mul(r4);
+        p1 = p1.mul(r4);
+        p2 = p2.mul(r4);
+        p3 = p3.mul(r4);
+    }
+    for (slot, val) in remainder.iter_mut().zip([p0, p1, p2, p3]) {
+        *slot = val;
+    }
+    fill_earlier_stages(&mut elems, log_size);
+    let forward = CoeffVec::new(&elems);
+
+    let mid = half >> 1;
+    for j in 1..mid {
+        let hi = half - j;
+        let a = elems[last_base + j].neg();
+        let b = elems[last_base + hi].neg();
+        elems[last_base + j] = b;
+        elems[last_base + hi] = a;
+    }
+    if mid != 0 {
+        elems[last_base + mid] = elems[last_base + mid].neg();
+    }
+    fill_earlier_stages(&mut elems, log_size);
+    let inverse = CoeffVec::new(&elems);
+
+    (forward, inverse)
+}
+
+/// Populate stages `0..log_size - 1` top-down by taking even entries from
+/// the immediately following stage for L1 locality.
+fn fill_earlier_stages<F: FieldBuffer>(elems: &mut [Elem<F>], log_size: usize) {
+    for stage in (0..log_size - 1).rev() {
+        let stage_half = 1usize << stage;
+        let base = stage_half - 1;
+        let next_base = (stage_half << 1) - 1;
+        for j in 0..stage_half {
+            elems[base + j] = elems[next_base + 2 * j];
         }
     }
-    table
 }
 
 #[cfg(test)]
@@ -1002,6 +1478,234 @@ mod tests {
     }
 
     #[test]
+    fn cache_blocked_scalar_matches_fused_across_recursion_shapes() {
+        if cfg!(miri) {
+            return;
+        }
+        // `row_len = 8` puts `base_log` at 12 (4096 rows): size 8192 hits
+        // the single-stage split (`log_block == base_log + 1`), and size
+        // 16384 hits the four-way radix-4 split (`log_block >= base_log + 2`).
+        for &(size, lanes) in &[(8192, 1), (16384, 1), (4096, 2), (1024, 3)] {
+            check_batched_agrees_with_fused::<Goldilocks>(
+                size,
+                lanes,
+                0x3141_5926 ^ (size as u64) << 16 ^ lanes as u64,
+            );
+            check_batched_agrees_with_fused::<QuadMersenne31>(
+                size,
+                lanes,
+                0x2718_2818 ^ (size as u64) << 16 ^ lanes as u64,
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_vector_matches_fused_across_leaf_and_merge_shapes() {
+        if cfg!(miri) {
+            return;
+        }
+        // Covers single-leaf (`<= 4096`), 2-leaf (`8192`), and multi-leaf DFS
+        // (`16384`) at `lanes = 1`, plus multi-lane narrow rows (`lanes = 2, 3`).
+        for &(size, lanes) in &[
+            (64, 1),
+            (256, 1),
+            (1024, 1),
+            (4096, 1),
+            (8192, 1),
+            (16384, 1),
+            (64, 2),
+            (256, 2),
+            (1024, 2),
+            (4096, 2),
+            (8192, 2),
+            (64, 3),
+            (256, 3),
+            (1024, 3),
+            (4096, 3),
+        ] {
+            check_batched_agrees_with_fused::<Goldilocks>(
+                size,
+                lanes,
+                0x9e37_79b9 ^ (size as u64) << 16 ^ lanes as u64,
+            );
+            check_batched_agrees_with_fused::<QuadMersenne31>(
+                size,
+                lanes,
+                0x517c_c1b7 ^ (size as u64) << 16 ^ lanes as u64,
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_vector_direct_and_blocked_scalar_match_fused() {
+        let row_len = Goldilocks::BYTES;
+        for &(size, base_log) in &[(8usize, 2usize), (16usize, 2usize)] {
+            let plan = NttPlan::<Goldilocks>::new(size);
+            let log_size = size.trailing_zeros() as usize;
+            let mut rng = Rng(0xa5a5_5a5a ^ size as u64);
+            let mut fused = vec![0u8; size * row_len];
+            rng.bytes(&mut fused);
+            let mut direct = fused.clone();
+            let mut blocked_scalar = fused.clone();
+            let mut scratch = plan.scratch(row_len);
+
+            plan.forward_fused(&mut fused, row_len, &mut scratch);
+
+            let spec = NarrowVectorSpec {
+                row_len,
+                base_log,
+                first_vec_stage: 2,
+                leaf_tw_start: plan.stage_offsets[2],
+                stage_offsets: &plan.stage_offsets,
+                twiddles: plan.forward_twiddles.as_ref(),
+            };
+            plan.permute(&mut direct, row_len);
+            butterflies_blocked_narrow_vector_direct::<Goldilocks>(
+                &mut direct,
+                log_size,
+                &spec,
+                &mut scratch.batch_twiddles,
+                &mut scratch.batch_temp,
+            );
+            assert_eq!(fused, direct, "direct DFS mismatch at size {size}");
+
+            plan.permute(&mut blocked_scalar, row_len);
+            butterflies_blocked_scalar::<Goldilocks>(
+                &mut blocked_scalar,
+                row_len,
+                log_size,
+                base_log,
+                &plan.stage_offsets,
+                plan.forward_twiddles.as_ref(),
+            );
+            assert_eq!(
+                fused, blocked_scalar,
+                "blocked scalar mismatch at size {size}"
+            );
+        }
+        // Also cover the `first_vec_stage == base_log` leaf path directly.
+        let plan = NttPlan::<Goldilocks>::new(16);
+        let mut rng = Rng(0xc3c3_3c3c);
+        let mut fused = vec![0u8; 16 * row_len];
+        rng.bytes(&mut fused);
+        let mut direct = fused.clone();
+        let mut scratch = plan.scratch(row_len);
+        plan.forward_fused(&mut fused, row_len, &mut scratch);
+        let spec = NarrowVectorSpec {
+            row_len,
+            base_log: 2,
+            first_vec_stage: 1,
+            leaf_tw_start: plan.stage_offsets[1],
+            stage_offsets: &plan.stage_offsets,
+            twiddles: plan.forward_twiddles.as_ref(),
+        };
+        plan.permute(&mut direct, row_len);
+        butterflies_blocked_narrow_vector_direct::<Goldilocks>(
+            &mut direct,
+            4,
+            &spec,
+            &mut scratch.batch_twiddles,
+            &mut scratch.batch_temp,
+        );
+        assert_eq!(fused, direct);
+    }
+
+    #[test]
+    fn twiddle_tables_match_direct_powers() {
+        type Prime998 = FiniteField<998_244_353, 1>;
+
+        fn check<F: FieldBuffer>(plan: &NttPlan<F>) {
+            let size = plan.size();
+            let root = plan.root();
+            let inv_root = root.inv();
+            for (stage, &base) in plan.stage_offsets.iter().enumerate() {
+                let half = 1usize << stage;
+                let step = u64::try_from(size / (half * 2)).expect("step fits u64");
+                let fwd_step = root.pow(u128::from(step));
+                let inv_step = inv_root.pow(u128::from(step));
+                let fwd_stage = plan
+                    .forward_twiddles
+                    .as_ref()
+                    .slice(base..base + half)
+                    .expect("forward stage slice");
+                let inv_stage = plan
+                    .inverse_twiddles
+                    .as_ref()
+                    .slice(base..base + half)
+                    .expect("inverse stage slice");
+                for (j, (got_fwd, got_inv)) in
+                    fwd_stage.values().zip(inv_stage.values()).enumerate()
+                {
+                    let exp = u128::from(u64::try_from(j).expect("j fits u64"));
+                    assert_eq!(
+                        got_fwd,
+                        fwd_step.pow(exp),
+                        "{} fwd s={stage} j={j}",
+                        F::NAME
+                    );
+                    assert_eq!(
+                        got_inv,
+                        inv_step.pow(exp),
+                        "{} inv s={stage} j={j}",
+                        F::NAME
+                    );
+                }
+            }
+        }
+
+        let sizes = if cfg!(miri) {
+            &[1usize, 2, 4, 8][..]
+        } else {
+            &[1usize, 2, 4, 8, 16, 64][..]
+        };
+        for &size in sizes {
+            check(&NttPlan::<Goldilocks>::new(size));
+            check(&NttPlan::<QuadMersenne31>::new(size));
+            let root = Elem::<Prime998>::from_raw(3u64)
+                .pow((Prime998::ORDER - 1) / u128::try_from(size).expect("size fits u128"));
+            check(&NttPlan::<Prime998>::with_root(size, root).expect("primitive root"));
+        }
+    }
+
+    #[test]
+    fn prime998_schedules_agree_past_unprepared_twiddle_cap() {
+        type Prime998 = FiniteField<998_244_353, 1>;
+        let sizes = if cfg!(miri) {
+            &[4usize, 8][..]
+        } else {
+            &[1usize, 2, 64, 1024][..]
+        };
+        let lanes_list = if cfg!(miri) {
+            &[1usize, 4][..]
+        } else {
+            &[1usize, 8, 17][..]
+        };
+        for &size in sizes {
+            let root = Elem::<Prime998>::from_raw(3u64)
+                .pow((Prime998::ORDER - 1) / u128::try_from(size).expect("size fits u128"));
+            let plan = NttPlan::<Prime998>::with_root(size, root).expect("primitive root");
+            for &lanes in lanes_list {
+                let row_len = lanes * <Prime998 as FieldBuffer>::BYTES;
+                let mut rng = Rng(0x7369_676d ^ (size as u64) << 16 ^ lanes as u64);
+                let mut fused = vec![0u8; size * row_len];
+                let (chunks, _) = fused.as_chunks_mut::<4>();
+                for chunk in chunks {
+                    let [b0, b1, b2, b3, ..] = rng.next().to_le_bytes();
+                    *chunk = [b0, b1, b2, b3];
+                }
+                let mut packed = fused.clone();
+                let mut batched = fused.clone();
+                let mut scratch = plan.scratch(row_len);
+                plan.forward_fused(&mut fused, row_len, &mut scratch);
+                plan.forward_packed(&mut packed, row_len, &mut scratch);
+                plan.forward_batched(&mut batched, row_len, &mut scratch);
+                assert_eq!(fused, packed, "Prime998 size {size} lanes {lanes} packed");
+                assert_eq!(fused, batched, "Prime998 size {size} lanes {lanes} batched");
+            }
+        }
+    }
+
+    #[test]
     fn packed_agrees_with_fused_across_batch_splits() {
         for &(size, lanes) in packed_batch_split_geometries() {
             check_schedules_agree::<Goldilocks>(size, lanes, 0xc2b2_ae35);
@@ -1025,7 +1729,7 @@ mod tests {
         plan.forward_packed(&mut rows, row_len, &mut scratch);
         ops::canonicalize_assign::<F>(&mut rows);
         plan.permute(&mut rows, row_len);
-        plan.butterflies_packed(&mut rows, row_len, &plan.inverse_twiddles, &mut scratch);
+        plan.butterflies_packed(&mut rows, row_len, plan.inverse_twiddles.as_ref());
         ops::mul_assign_with(&mut rows, &plan.inverse_scale);
         assert_eq!(
             rows,
