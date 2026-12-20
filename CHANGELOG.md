@@ -7,6 +7,8 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-20
+
 ### Added
 
 - 64-byte AVX-512 + GFNI (`Backend::V4x`) additive butterfly backend behind the
@@ -408,7 +410,8 @@ that the package has been published.
   the prior comparison mislabeled Leopard's in-place augmented derivative as
   an exact derivative and biased cache setup toward its single buffer.
 
-[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.7...HEAD
+[Unreleased]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.7...v2.1.0
 [2.0.7]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.6...v2.0.7
 [2.0.6]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/nanithefkuc/butterfly-fft/compare/v2.0.4...v2.0.5
