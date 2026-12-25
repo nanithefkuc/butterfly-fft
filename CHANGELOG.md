@@ -7,6 +7,8 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-25
+
 ### Changed
 
 - Replaced scalar remainder loops in AVX-512 and GFNI radix-4 additive FFT

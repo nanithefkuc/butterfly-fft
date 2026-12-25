@@ -35,7 +35,7 @@ The minimum supported Rust version is 1.93, edition 2024. Examples use compatibl
 
 ```toml
 [dependencies]
-butterfly-fft = "2.0.7"
+butterfly-fft = "2.1.1"
 fgf = "4.5.0"
 ```
 
