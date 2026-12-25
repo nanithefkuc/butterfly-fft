@@ -7,6 +7,13 @@ releases follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Replaced scalar remainder loops in AVX-512 and GFNI radix-4 additive FFT
+  kernels with narrower-vector SIMD tails and added packet-sized transform
+  coverage in tests and benchmarks.
+  [#63](https://github.com/nanithefkuc/butterfly-fft/issues/63).
+
 ## [2.1.0] - 2026-12-20
 
 ### Added

@@ -1474,10 +1474,17 @@ mod tests {
         }
     }
 
-    /// Byte lengths covering empty, sub-lane, exact-lane, and tailed shapes.
+    /// Byte lengths covering empty, sub-lane, exact-lane, packet, and tailed shapes.
     fn lengths(bytes_per_elem: usize) -> Vec<usize> {
-        let elems = [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 65];
-        elems.map(|e| e * bytes_per_elem).into_iter().collect()
+        const BYTE_LENGTHS: &[usize] = &[
+            0, 1, 2, 3, 4, 6, 7, 8, 9, 15, 16, 17, 24, 30, 31, 32, 33, 48, 56, 62, 63, 64, 65, 66,
+            72, 80, 88, 96, 120, 127, 128, 1344, 1400, 1408,
+        ];
+        BYTE_LENGTHS
+            .iter()
+            .copied()
+            .filter(|&len| len % bytes_per_elem == 0)
+            .collect()
     }
 
     fn scalar_roundtrip<F: BinaryField + FieldBuffer>(coefficients: &[Elem<F>]) {
@@ -1755,79 +1762,104 @@ mod tests {
             elements: coefficients,
             x86: &prepared,
         };
-        let nodes = [0, 1 % coefficients.len(), 2 % coefficients.len()];
-        for len in [F::BYTES, 32, 64, 64 + F::BYTES] {
-            let src: [Vec<u8>; 4] = [
-                pattern(0x11, len),
-                pattern(0x37, len),
-                pattern(0x73, len),
-                pattern(0xc9, len),
-            ];
-            let sref = [
-                src[0].as_slice(),
-                src[1].as_slice(),
-                src[2].as_slice(),
-                src[3].as_slice(),
-            ];
-            let mut dst_r4 = [
-                vec![0u8; len],
-                vec![0u8; len],
-                vec![0u8; len],
-                vec![0u8; len],
-            ];
-            let [d0, d1, d2, d3] = &mut dst_r4;
-            B::forward_radix4_into_prepared([d0, d1, d2, d3], sref, view, nodes);
-            let mut expected = src.clone();
-            let [e0, e1, e2, e3] = &mut expected;
-            ScalarBackend::<F>::forward_radix4_prepared([e0, e1, e2, e3], view, nodes);
-            assert_eq!(dst_r4, expected);
+        let n = coefficients.len();
+        let triples = [[0, 1 % n, 2 % n], [2 % n, 3 % n, 4 % n]];
+        for nodes in triples {
+            for len in lengths(F::BYTES) {
+                let src: [Vec<u8>; 4] = [
+                    pattern(0x11, len),
+                    pattern(0x37, len),
+                    pattern(0x73, len),
+                    pattern(0xc9, len),
+                ];
+                let sref = [
+                    src[0].as_slice(),
+                    src[1].as_slice(),
+                    src[2].as_slice(),
+                    src[3].as_slice(),
+                ];
+                let mut dst_r4 = [
+                    vec![0u8; len],
+                    vec![0u8; len],
+                    vec![0u8; len],
+                    vec![0u8; len],
+                ];
+                let [d0, d1, d2, d3] = &mut dst_r4;
+                B::forward_radix4_into_prepared([d0, d1, d2, d3], sref, view, nodes);
+                let mut expected = src.clone();
+                let [e0, e1, e2, e3] = &mut expected;
+                ScalarBackend::<F>::forward_radix4_prepared([e0, e1, e2, e3], view, nodes);
+                assert_eq!(
+                    dst_r4, expected,
+                    "radix4 forward_into diverged for nodes {nodes:?} at len {len}"
+                );
 
-            let mut in_place = src.clone();
-            let [p0, p1, p2, p3] = &mut in_place;
-            B::forward_radix4_prepared([p0, p1, p2, p3], view, nodes);
-            assert_eq!(in_place, expected);
+                let mut in_place = src.clone();
+                let [p0, p1, p2, p3] = &mut in_place;
+                B::forward_radix4_prepared([p0, p1, p2, p3], view, nodes);
+                assert_eq!(
+                    in_place, expected,
+                    "radix4 forward diverged for nodes {nodes:?} at len {len}"
+                );
 
-            let mut inv_into = [
-                vec![0u8; len],
-                vec![0u8; len],
-                vec![0u8; len],
-                vec![0u8; len],
-            ];
-            let [i0, i1, i2, i3] = &mut inv_into;
-            B::inverse_radix4_into_prepared(
-                [i0, i1, i2, i3],
-                [
-                    expected[0].as_slice(),
-                    expected[1].as_slice(),
-                    expected[2].as_slice(),
-                    expected[3].as_slice(),
-                ],
-                view,
-                nodes,
-            );
-            assert_eq!(inv_into, src);
+                let mut inv_into = [
+                    vec![0u8; len],
+                    vec![0u8; len],
+                    vec![0u8; len],
+                    vec![0u8; len],
+                ];
+                let [i0, i1, i2, i3] = &mut inv_into;
+                B::inverse_radix4_into_prepared(
+                    [i0, i1, i2, i3],
+                    [
+                        expected[0].as_slice(),
+                        expected[1].as_slice(),
+                        expected[2].as_slice(),
+                        expected[3].as_slice(),
+                    ],
+                    view,
+                    nodes,
+                );
+                assert_eq!(
+                    inv_into, src,
+                    "radix4 inverse_into diverged for nodes {nodes:?} at len {len}"
+                );
 
-            let [p0, p1, p2, p3] = &mut in_place;
-            B::inverse_radix4_prepared([p0, p1, p2, p3], view, nodes);
-            assert_eq!(in_place, src);
+                let [p0, p1, p2, p3] = &mut in_place;
+                B::inverse_radix4_prepared([p0, p1, p2, p3], view, nodes);
+                assert_eq!(
+                    in_place, src,
+                    "radix4 inverse diverged for nodes {nodes:?} at len {len}"
+                );
 
-            // Single-node prepared radix-2 in-place and out-of-place.
-            let mut dl = vec![0u8; len];
-            let mut dh = vec![0u8; len];
-            B::forward_into_prepared(&mut dl, &mut dh, &src[0], &src[1], view, nodes[0]);
-            let mut il = src[0].clone();
-            let mut ih = src[1].clone();
-            B::forward_prepared(&mut il, &mut ih, view, nodes[0]);
-            assert_eq!(dl, il);
-            assert_eq!(dh, ih);
-            let mut rl = vec![0u8; len];
-            let mut rh = vec![0u8; len];
-            B::inverse_into_prepared(&mut rl, &mut rh, &dl, &dh, view, nodes[0]);
-            assert_eq!(rl, src[0]);
-            assert_eq!(rh, src[1]);
-            B::inverse_prepared(&mut il, &mut ih, view, nodes[0]);
-            assert_eq!(il, src[0]);
-            assert_eq!(ih, src[1]);
+                // Single-node prepared radix-2 in-place and out-of-place.
+                let mut expected_l = src[0].clone();
+                let mut expected_h = src[1].clone();
+                ScalarBackend::<F>::forward_prepared(
+                    &mut expected_l,
+                    &mut expected_h,
+                    view,
+                    nodes[0],
+                );
+                let mut dl = vec![0u8; len];
+                let mut dh = vec![0u8; len];
+                B::forward_into_prepared(&mut dl, &mut dh, &src[0], &src[1], view, nodes[0]);
+                assert_eq!(dl, expected_l);
+                assert_eq!(dh, expected_h);
+                let mut il = src[0].clone();
+                let mut ih = src[1].clone();
+                B::forward_prepared(&mut il, &mut ih, view, nodes[0]);
+                assert_eq!(il, expected_l);
+                assert_eq!(ih, expected_h);
+                let mut rl = vec![0u8; len];
+                let mut rh = vec![0u8; len];
+                B::inverse_into_prepared(&mut rl, &mut rh, &dl, &dh, view, nodes[0]);
+                assert_eq!(rl, src[0]);
+                assert_eq!(rh, src[1]);
+                B::inverse_prepared(&mut il, &mut ih, view, nodes[0]);
+                assert_eq!(il, src[0]);
+                assert_eq!(ih, src[1]);
+            }
         }
     }
 

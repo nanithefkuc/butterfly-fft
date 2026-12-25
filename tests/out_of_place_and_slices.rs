@@ -117,10 +117,19 @@ fn check_field_plan<F: BinaryField + FieldBuffer>(plan: &TransformPlan<F>, row_l
 fn out_of_place_and_slices_match_in_place_across_fields_and_sizes() {
     for log_size in 0..=5 {
         let size = 1usize << log_size;
-        check_field_plan(&TransformPlan::<Gf8B>::new(size), &[1, 16, 31, 32, 33, 70]);
-        check_field_plan(&TransformPlan::<Gf8D>::new(size), &[1, 16, 31, 32, 33, 70]);
-        check_field_plan(&TransformPlan::<Gf16>::new(size), &[2, 16, 30, 32, 34, 70]);
-        check_field_plan(&TransformPlan::<Gf32>::new(size), &[4, 16, 36]);
+        check_field_plan(
+            &TransformPlan::<Gf8B>::new(size),
+            &[1, 16, 31, 32, 33, 56, 63, 70, 1400],
+        );
+        check_field_plan(
+            &TransformPlan::<Gf8D>::new(size),
+            &[1, 16, 31, 32, 33, 56, 63, 70, 1400],
+        );
+        check_field_plan(
+            &TransformPlan::<Gf16>::new(size),
+            &[2, 16, 30, 32, 34, 56, 62, 70, 1400],
+        );
+        check_field_plan(&TransformPlan::<Gf32>::new(size), &[4, 16, 36, 56, 1400]);
     }
     // Shifted coset plans (non-trivial factors everywhere including root).
     for log_size in 1..=4 {
@@ -128,12 +137,12 @@ fn out_of_place_and_slices_match_in_place_across_fields_and_sizes() {
         let shift8 = Elem::<Gf8B>::from_index(0xA5).unwrap();
         check_field_plan(
             &TransformPlan::<Gf8B>::new_shifted(size, shift8),
-            &[1, 17, 32, 65],
+            &[1, 17, 32, 56, 63, 65, 1400],
         );
         let shift16 = Elem::<Gf16>::from_index(0x1357).unwrap();
         check_field_plan(
             &TransformPlan::<Gf16>::new_shifted(size, shift16),
-            &[2, 32, 66],
+            &[2, 32, 56, 62, 66, 1400],
         );
     }
     // Padded binary field (noncanonical top bits in input).

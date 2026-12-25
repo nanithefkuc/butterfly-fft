@@ -105,35 +105,3 @@ pub(crate) fn fused_inverse_into<F: BinaryField + FieldBuffer>(
         F::encode(&mut dst_high[start..start + F::BYTES], new_high);
     }
 }
-
-/// Out-of-place radix-4 forward butterfly tail.
-#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-pub(crate) fn radix4_forward_into<F: BinaryField + FieldBuffer>(
-    dst: [&mut [u8]; 4],
-    src: [&[u8]; 4],
-    coefficients: [Elem<F>; 3],
-) {
-    let [d0, d1, d2, d3] = dst;
-    let [s0, s1, s2, s3] = src;
-    let [top, lo, hi] = coefficients;
-    fused_forward_into::<F>(d0, d2, s0, s2, top);
-    fused_forward_into::<F>(d1, d3, s1, s3, top);
-    fused_forward::<F>(d0, d1, lo);
-    fused_forward::<F>(d2, d3, hi);
-}
-
-/// Out-of-place radix-4 inverse butterfly tail.
-#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
-pub(crate) fn radix4_inverse_into<F: BinaryField + FieldBuffer>(
-    dst: [&mut [u8]; 4],
-    src: [&[u8]; 4],
-    coefficients: [Elem<F>; 3],
-) {
-    let [d0, d1, d2, d3] = dst;
-    let [s0, s1, s2, s3] = src;
-    let [top, lo, hi] = coefficients;
-    fused_inverse_into::<F>(d0, d1, s0, s1, lo);
-    fused_inverse_into::<F>(d2, d3, s2, s3, hi);
-    fused_inverse::<F>(d0, d2, top);
-    fused_inverse::<F>(d1, d3, top);
-}
