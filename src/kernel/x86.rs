@@ -36,6 +36,275 @@ use super::{Gf8Aes, Gf16, is_aes8, is_byte_field, is_rijndael16};
 /// Sixteen bytes; the 32-byte lanes broadcast it to both halves.
 const SWAP_ADJACENT: [u8; 16] = [1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14];
 
+// Safe packet-sized 128-bit remainder helpers shared by GFNI and ScaleTable
+// kernels. Zero-padding inactive bytes in `[0u8; 8]` is exact because zero
+// maps to zero under `VGF2P8MULB`, `VGF2P8AFFINEQB(..., 0)`, and split-nibble
+// `PSHUFB` tables (`table[0] == 0`), and `SWAP_ADJACENT` isolates 2-byte pairs.
+macro_rules! tail_lt16_radix2 {
+    ($low:expr, $high:expr, $step:expr) => {{
+        let (l8, low) = $low.as_chunks_mut::<8>();
+        let (h8, high) = $high.as_chunks_mut::<8>();
+        if let (Some(l), Some(h)) = (l8.first_mut(), h8.first_mut()) {
+            let (nl, nh) = $step(_mm_loadu_si64(&*l), _mm_loadu_si64(&*h));
+            _mm_storeu_si64(l, nl);
+            _mm_storeu_si64(h, nh);
+        }
+        let rem = low.len();
+        if rem != 0 {
+            let mut lb = [0u8; 8];
+            let mut hb = [0u8; 8];
+            lb[..rem].copy_from_slice(low);
+            hb[..rem].copy_from_slice(high);
+            let (nl, nh) = $step(_mm_loadu_si64(&lb), _mm_loadu_si64(&hb));
+            _mm_storeu_si64(&mut lb, nl);
+            _mm_storeu_si64(&mut hb, nh);
+            low.copy_from_slice(&lb[..rem]);
+            high.copy_from_slice(&hb[..rem]);
+        }
+    }};
+}
+
+macro_rules! tail_lt32_radix2 {
+    ($low:expr, $high:expr, $step:expr) => {{
+        debug_assert!($low.len() < 32);
+        debug_assert_eq!($low.len(), $high.len());
+        let (l16, low) = $low.as_chunks_mut::<16>();
+        let (h16, high) = $high.as_chunks_mut::<16>();
+        if let (Some(l), Some(h)) = (l16.first_mut(), h16.first_mut()) {
+            let (nl, nh) = $step(_mm_loadu_si128(&*l), _mm_loadu_si128(&*h));
+            _mm_storeu_si128(l, nl);
+            _mm_storeu_si128(h, nh);
+        }
+        tail_lt16_radix2!(low, high, $step);
+    }};
+}
+
+macro_rules! tail_lt16_radix2_into {
+    ($dst_low:expr, $dst_high:expr, $src_low:expr, $src_high:expr, $step:expr) => {{
+        let (dl8, dl) = $dst_low.as_chunks_mut::<8>();
+        let (dh8, dh) = $dst_high.as_chunks_mut::<8>();
+        let (sl8, sl) = $src_low.as_chunks::<8>();
+        let (sh8, sh) = $src_high.as_chunks::<8>();
+        if let (Some(dl), Some(dh), Some(sl), Some(sh)) =
+            (dl8.first_mut(), dh8.first_mut(), sl8.first(), sh8.first())
+        {
+            let (nl, nh) = $step(_mm_loadu_si64(sl), _mm_loadu_si64(sh));
+            _mm_storeu_si64(dl, nl);
+            _mm_storeu_si64(dh, nh);
+        }
+        let rem = dl.len();
+        if rem != 0 {
+            let mut lb = [0u8; 8];
+            let mut hb = [0u8; 8];
+            lb[..rem].copy_from_slice(sl);
+            hb[..rem].copy_from_slice(sh);
+            let (nl, nh) = $step(_mm_loadu_si64(&lb), _mm_loadu_si64(&hb));
+            _mm_storeu_si64(&mut lb, nl);
+            _mm_storeu_si64(&mut hb, nh);
+            dl.copy_from_slice(&lb[..rem]);
+            dh.copy_from_slice(&hb[..rem]);
+        }
+    }};
+}
+
+macro_rules! tail_lt32_radix2_into {
+    ($dst_low:expr, $dst_high:expr, $src_low:expr, $src_high:expr, $step:expr) => {{
+        debug_assert!($src_low.len() < 32);
+        debug_assert_eq!($dst_low.len(), $src_low.len());
+        debug_assert_eq!($dst_high.len(), $src_low.len());
+        debug_assert_eq!($src_high.len(), $src_low.len());
+        let (dl16, dl) = $dst_low.as_chunks_mut::<16>();
+        let (dh16, dh) = $dst_high.as_chunks_mut::<16>();
+        let (sl16, sl) = $src_low.as_chunks::<16>();
+        let (sh16, sh) = $src_high.as_chunks::<16>();
+        if let (Some(dl), Some(dh), Some(sl), Some(sh)) = (
+            dl16.first_mut(),
+            dh16.first_mut(),
+            sl16.first(),
+            sh16.first(),
+        ) {
+            let (nl, nh) = $step(_mm_loadu_si128(sl), _mm_loadu_si128(sh));
+            _mm_storeu_si128(dl, nl);
+            _mm_storeu_si128(dh, nh);
+        }
+        tail_lt16_radix2_into!(dl, dh, sl, sh, $step);
+    }};
+}
+
+macro_rules! tail_lt32_radix4 {
+    ($q0:expr, $q1:expr, $q2:expr, $q3:expr, $step:expr) => {{
+        debug_assert!($q0.len() < 32);
+        debug_assert_eq!($q0.len(), $q1.len());
+        debug_assert_eq!($q0.len(), $q2.len());
+        debug_assert_eq!($q0.len(), $q3.len());
+        let (l0, r0) = $q0.as_chunks_mut::<16>();
+        let (l1, r1) = $q1.as_chunks_mut::<16>();
+        let (l2, r2) = $q2.as_chunks_mut::<16>();
+        let (l3, r3) = $q3.as_chunks_mut::<16>();
+        if let (Some(a), Some(b), Some(c), Some(d)) = (
+            l0.first_mut(),
+            l1.first_mut(),
+            l2.first_mut(),
+            l3.first_mut(),
+        ) {
+            let (va, vb, vc, vd) = $step(
+                _mm_loadu_si128(&*a),
+                _mm_loadu_si128(&*b),
+                _mm_loadu_si128(&*c),
+                _mm_loadu_si128(&*d),
+            );
+            _mm_storeu_si128(a, va);
+            _mm_storeu_si128(b, vb);
+            _mm_storeu_si128(c, vc);
+            _mm_storeu_si128(d, vd);
+        }
+        let (l0, r0) = r0.as_chunks_mut::<8>();
+        let (l1, r1) = r1.as_chunks_mut::<8>();
+        let (l2, r2) = r2.as_chunks_mut::<8>();
+        let (l3, r3) = r3.as_chunks_mut::<8>();
+        if let (Some(a), Some(b), Some(c), Some(d)) = (
+            l0.first_mut(),
+            l1.first_mut(),
+            l2.first_mut(),
+            l3.first_mut(),
+        ) {
+            let (va, vb, vc, vd) = $step(
+                _mm_loadu_si64(&*a),
+                _mm_loadu_si64(&*b),
+                _mm_loadu_si64(&*c),
+                _mm_loadu_si64(&*d),
+            );
+            _mm_storeu_si64(a, va);
+            _mm_storeu_si64(b, vb);
+            _mm_storeu_si64(c, vc);
+            _mm_storeu_si64(d, vd);
+        }
+        let rem = r0.len();
+        if rem != 0 {
+            let mut b0 = [0u8; 8];
+            let mut b1 = [0u8; 8];
+            let mut b2 = [0u8; 8];
+            let mut b3 = [0u8; 8];
+            b0[..rem].copy_from_slice(r0);
+            b1[..rem].copy_from_slice(r1);
+            b2[..rem].copy_from_slice(r2);
+            b3[..rem].copy_from_slice(r3);
+            let (va, vb, vc, vd) = $step(
+                _mm_loadu_si64(&b0),
+                _mm_loadu_si64(&b1),
+                _mm_loadu_si64(&b2),
+                _mm_loadu_si64(&b3),
+            );
+            _mm_storeu_si64(&mut b0, va);
+            _mm_storeu_si64(&mut b1, vb);
+            _mm_storeu_si64(&mut b2, vc);
+            _mm_storeu_si64(&mut b3, vd);
+            r0.copy_from_slice(&b0[..rem]);
+            r1.copy_from_slice(&b1[..rem]);
+            r2.copy_from_slice(&b2[..rem]);
+            r3.copy_from_slice(&b3[..rem]);
+        }
+    }};
+}
+
+macro_rules! tail_lt32_radix4_into {
+    ($dst:expr, $src:expr, $step:expr) => {{
+        let [d0, d1, d2, d3] = $dst;
+        let [s0, s1, s2, s3] = $src;
+        debug_assert!(s0.len() < 32);
+        debug_assert_eq!(d0.len(), s0.len());
+        debug_assert_eq!(d1.len(), s0.len());
+        debug_assert_eq!(d2.len(), s0.len());
+        debug_assert_eq!(d3.len(), s0.len());
+        debug_assert_eq!(s1.len(), s0.len());
+        debug_assert_eq!(s2.len(), s0.len());
+        debug_assert_eq!(s3.len(), s0.len());
+        let (dl0, dr0) = d0.as_chunks_mut::<16>();
+        let (dl1, dr1) = d1.as_chunks_mut::<16>();
+        let (dl2, dr2) = d2.as_chunks_mut::<16>();
+        let (dl3, dr3) = d3.as_chunks_mut::<16>();
+        let (sl0, sr0) = s0.as_chunks::<16>();
+        let (sl1, sr1) = s1.as_chunks::<16>();
+        let (sl2, sr2) = s2.as_chunks::<16>();
+        let (sl3, sr3) = s3.as_chunks::<16>();
+        if let (Some(da), Some(db), Some(dc), Some(dd), Some(sa), Some(sb), Some(sc), Some(sd)) = (
+            dl0.first_mut(),
+            dl1.first_mut(),
+            dl2.first_mut(),
+            dl3.first_mut(),
+            sl0.first(),
+            sl1.first(),
+            sl2.first(),
+            sl3.first(),
+        ) {
+            let (va, vb, vc, vd) = $step(
+                _mm_loadu_si128(sa),
+                _mm_loadu_si128(sb),
+                _mm_loadu_si128(sc),
+                _mm_loadu_si128(sd),
+            );
+            _mm_storeu_si128(da, va);
+            _mm_storeu_si128(db, vb);
+            _mm_storeu_si128(dc, vc);
+            _mm_storeu_si128(dd, vd);
+        }
+        let (dl0, dr0) = dr0.as_chunks_mut::<8>();
+        let (dl1, dr1) = dr1.as_chunks_mut::<8>();
+        let (dl2, dr2) = dr2.as_chunks_mut::<8>();
+        let (dl3, dr3) = dr3.as_chunks_mut::<8>();
+        let (sl0, sr0) = sr0.as_chunks::<8>();
+        let (sl1, sr1) = sr1.as_chunks::<8>();
+        let (sl2, sr2) = sr2.as_chunks::<8>();
+        let (sl3, sr3) = sr3.as_chunks::<8>();
+        if let (Some(da), Some(db), Some(dc), Some(dd), Some(sa), Some(sb), Some(sc), Some(sd)) = (
+            dl0.first_mut(),
+            dl1.first_mut(),
+            dl2.first_mut(),
+            dl3.first_mut(),
+            sl0.first(),
+            sl1.first(),
+            sl2.first(),
+            sl3.first(),
+        ) {
+            let (va, vb, vc, vd) = $step(
+                _mm_loadu_si64(sa),
+                _mm_loadu_si64(sb),
+                _mm_loadu_si64(sc),
+                _mm_loadu_si64(sd),
+            );
+            _mm_storeu_si64(da, va);
+            _mm_storeu_si64(db, vb);
+            _mm_storeu_si64(dc, vc);
+            _mm_storeu_si64(dd, vd);
+        }
+        let rem = dr0.len();
+        if rem != 0 {
+            let mut b0 = [0u8; 8];
+            let mut b1 = [0u8; 8];
+            let mut b2 = [0u8; 8];
+            let mut b3 = [0u8; 8];
+            b0[..rem].copy_from_slice(sr0);
+            b1[..rem].copy_from_slice(sr1);
+            b2[..rem].copy_from_slice(sr2);
+            b3[..rem].copy_from_slice(sr3);
+            let (va, vb, vc, vd) = $step(
+                _mm_loadu_si64(&b0),
+                _mm_loadu_si64(&b1),
+                _mm_loadu_si64(&b2),
+                _mm_loadu_si64(&b3),
+            );
+            _mm_storeu_si64(&mut b0, va);
+            _mm_storeu_si64(&mut b1, vb);
+            _mm_storeu_si64(&mut b2, vc);
+            _mm_storeu_si64(&mut b3, vd);
+            dr0.copy_from_slice(&b0[..rem]);
+            dr1.copy_from_slice(&b1[..rem]);
+            dr2.copy_from_slice(&b2[..rem]);
+            dr3.copy_from_slice(&b3[..rem]);
+        }
+    }};
+}
+
 /// Split-nibble multiply table for one one-byte coefficient.
 ///
 /// Sixteen entries per half; AVX2 lanes use each half broadcast to both
@@ -129,13 +398,6 @@ fn aes8_raw<F: BinaryField + FieldBuffer>(coefficient: Elem<F>) -> u8 {
 }
 
 #[inline]
-fn aes8_elem<F: BinaryField + FieldBuffer>(coefficient: Elem<F>) -> Elem<Gf8Aes> {
-    let mut bytes = [0u8; 1];
-    F::encode(&mut bytes, coefficient);
-    <Gf8Aes as FieldBuffer>::decode(&bytes)
-}
-
-#[inline]
 fn rijndael16_delta() -> Elem<Gf8Aes> {
     let u = Elem::<Gf16>::from_components([Elem::<Gf8Aes>::ZERO, Elem::<Gf8Aes>::ONE]);
     let [delta, one] = u.mul(u).to_components();
@@ -148,13 +410,6 @@ fn rijndael16_components<F: BinaryField + FieldBuffer>(coefficient: Elem<F>) -> 
     let mut bytes = [0u8; 2];
     F::encode(&mut bytes, coefficient);
     <Gf16 as FieldBuffer>::decode(&bytes).to_components()
-}
-
-#[inline]
-fn rijndael16_elem<F: BinaryField + FieldBuffer>(coefficient: Elem<F>) -> Elem<Gf16> {
-    let mut bytes = [0u8; 2];
-    F::encode(&mut bytes, coefficient);
-    <Gf16 as FieldBuffer>::decode(&bytes)
 }
 
 fn scale_table_byte<F: BinaryField + FieldBuffer>(coefficient: Elem<F>) -> ScaleTable {
@@ -338,18 +593,228 @@ fn radix4_inverse_byte_avx2_step(
 }
 
 // ---------------------------------------------------------------------------
+// 128-bit SSSE3 step helpers and shared tail handlers (AVX2 and SSSE3)
+// ---------------------------------------------------------------------------
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix2_128_step<const INVERSE: bool>(
+    l: __m128i,
+    h: __m128i,
+    table: &ScaleTable,
+) -> (__m128i, __m128i) {
+    if INVERSE {
+        let new_high = _mm_xor_si128(h, l);
+        let new_low = _mm_xor_si128(l, multiply_ssse3(new_high, table));
+        (new_low, new_high)
+    } else {
+        let new_low = _mm_xor_si128(l, multiply_ssse3(h, table));
+        let new_high = _mm_xor_si128(h, new_low);
+        (new_low, new_high)
+    }
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix4_128_step<const INVERSE: bool>(
+    va: __m128i,
+    vb: __m128i,
+    vc: __m128i,
+    vd: __m128i,
+    top: &ScaleTable,
+    lo: &ScaleTable,
+    hi: &ScaleTable,
+) -> (__m128i, __m128i, __m128i, __m128i) {
+    if INVERSE {
+        let vb = _mm_xor_si128(vb, va);
+        let va = _mm_xor_si128(va, multiply_ssse3(vb, lo));
+        let vd = _mm_xor_si128(vd, vc);
+        let vc = _mm_xor_si128(vc, multiply_ssse3(vd, hi));
+        let vc = _mm_xor_si128(vc, va);
+        let va = _mm_xor_si128(va, multiply_ssse3(vc, top));
+        let vd = _mm_xor_si128(vd, vb);
+        let vb = _mm_xor_si128(vb, multiply_ssse3(vd, top));
+        (va, vb, vc, vd)
+    } else {
+        let va = _mm_xor_si128(va, multiply_ssse3(vc, top));
+        let vc = _mm_xor_si128(vc, va);
+        let vb = _mm_xor_si128(vb, multiply_ssse3(vd, top));
+        let vd = _mm_xor_si128(vd, vb);
+        let va = _mm_xor_si128(va, multiply_ssse3(vb, lo));
+        let vb = _mm_xor_si128(vb, va);
+        let vc = _mm_xor_si128(vc, multiply_ssse3(vd, hi));
+        let vd = _mm_xor_si128(vd, vc);
+        (va, vb, vc, vd)
+    }
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn rijndael16_radix2_128_step<const INVERSE: bool>(
+    l: __m128i,
+    h: __m128i,
+    tables: &[ScaleTable; 4],
+) -> (__m128i, __m128i) {
+    if INVERSE {
+        let new_high = _mm_xor_si128(h, l);
+        let new_low = _mm_xor_si128(l, scaled_vector_ssse3(new_high, tables));
+        (new_low, new_high)
+    } else {
+        let new_low = _mm_xor_si128(l, scaled_vector_ssse3(h, tables));
+        let new_high = _mm_xor_si128(h, new_low);
+        (new_low, new_high)
+    }
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix2_tail_lt16_ssse3<const INVERSE: bool>(
+    low: &mut [u8],
+    high: &mut [u8],
+    table: &ScaleTable,
+) {
+    debug_assert!(low.len() < 16);
+    debug_assert_eq!(low.len(), high.len());
+    tail_lt16_radix2!(low, high, |l, h| byte_radix2_128_step::<INVERSE>(
+        l, h, table
+    ));
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix2_tail_ssse3<const INVERSE: bool>(
+    low: &mut [u8],
+    high: &mut [u8],
+    table: &ScaleTable,
+) {
+    tail_lt32_radix2!(low, high, |l, h| byte_radix2_128_step::<INVERSE>(
+        l, h, table
+    ));
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix2_into_tail_lt16_ssse3<const INVERSE: bool>(
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    table: &ScaleTable,
+) {
+    debug_assert!(src_low.len() < 16);
+    debug_assert_eq!(dst_low.len(), src_low.len());
+    debug_assert_eq!(dst_high.len(), src_low.len());
+    debug_assert_eq!(src_high.len(), src_low.len());
+    tail_lt16_radix2_into!(dst_low, dst_high, src_low, src_high, |l, h| {
+        byte_radix2_128_step::<INVERSE>(l, h, table)
+    });
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix2_into_tail_ssse3<const INVERSE: bool>(
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    table: &ScaleTable,
+) {
+    tail_lt32_radix2_into!(dst_low, dst_high, src_low, src_high, |l, h| {
+        byte_radix2_128_step::<INVERSE>(l, h, table)
+    });
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix4_tail_ssse3<const INVERSE: bool>(
+    q0: &mut [u8],
+    q1: &mut [u8],
+    q2: &mut [u8],
+    q3: &mut [u8],
+    top: &ScaleTable,
+    lo: &ScaleTable,
+    hi: &ScaleTable,
+) {
+    tail_lt32_radix4!(q0, q1, q2, q3, |a, b, c, d| {
+        byte_radix4_128_step::<INVERSE>(a, b, c, d, top, lo, hi)
+    });
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn byte_radix4_into_tail_ssse3<const INVERSE: bool>(
+    dst: [&mut [u8]; 4],
+    src: [&[u8]; 4],
+    top: &ScaleTable,
+    lo: &ScaleTable,
+    hi: &ScaleTable,
+) {
+    tail_lt32_radix4_into!(dst, src, |a, b, c, d| {
+        byte_radix4_128_step::<INVERSE>(a, b, c, d, top, lo, hi)
+    });
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn rijndael16_radix2_tail_lt16_ssse3<const INVERSE: bool>(
+    low: &mut [u8],
+    high: &mut [u8],
+    tables: &[ScaleTable; 4],
+) {
+    debug_assert!(low.len() < 16);
+    debug_assert_eq!(low.len(), high.len());
+    debug_assert_eq!(low.len() % 2, 0);
+    tail_lt16_radix2!(low, high, |l, h| rijndael16_radix2_128_step::<INVERSE>(
+        l, h, tables
+    ));
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn rijndael16_radix2_tail_ssse3<const INVERSE: bool>(
+    low: &mut [u8],
+    high: &mut [u8],
+    tables: &[ScaleTable; 4],
+) {
+    debug_assert_eq!(low.len() % 2, 0);
+    tail_lt32_radix2!(low, high, |l, h| rijndael16_radix2_128_step::<INVERSE>(
+        l, h, tables
+    ));
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn rijndael16_radix2_into_tail_lt16_ssse3<const INVERSE: bool>(
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    tables: &[ScaleTable; 4],
+) {
+    debug_assert!(src_low.len() < 16);
+    debug_assert_eq!(dst_low.len(), src_low.len());
+    debug_assert_eq!(dst_high.len(), src_low.len());
+    debug_assert_eq!(src_high.len(), src_low.len());
+    debug_assert_eq!(src_low.len() % 2, 0);
+    tail_lt16_radix2_into!(dst_low, dst_high, src_low, src_high, |l, h| {
+        rijndael16_radix2_128_step::<INVERSE>(l, h, tables)
+    });
+}
+
+#[archmage::attune(v2, import_intrinsics)]
+fn rijndael16_radix2_into_tail_ssse3<const INVERSE: bool>(
+    dst_low: &mut [u8],
+    dst_high: &mut [u8],
+    src_low: &[u8],
+    src_high: &[u8],
+    tables: &[ScaleTable; 4],
+) {
+    debug_assert_eq!(src_low.len() % 2, 0);
+    tail_lt32_radix2_into!(dst_low, dst_high, src_low, src_high, |l, h| {
+        rijndael16_radix2_128_step::<INVERSE>(l, h, tables)
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Generic one-byte fused butterflies, AVX2 and SSSE3
 // ---------------------------------------------------------------------------
 
 /// Fused forward butterfly over 32-byte AVX2 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_forward_avx2<F: BinaryField + FieldBuffer>(
+fn byte_fused_forward_avx2(
     _token: archmage::X64V3Token,
     low: &mut [u8],
     high: &mut [u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
@@ -362,18 +827,19 @@ fn byte_fused_forward_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(low_lane, new_low);
         _mm256_storeu_si256(high_lane, new_high);
     }
-    scalar::fused_forward::<F>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        byte_radix2_tail_ssse3::<false>(low_tail, high_tail, table);
+    }
 }
 
 /// Fused inverse butterfly over 32-byte AVX2 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_inverse_avx2<F: BinaryField + FieldBuffer>(
+fn byte_fused_inverse_avx2(
     _token: archmage::X64V3Token,
     low: &mut [u8],
     high: &mut [u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
@@ -386,20 +852,21 @@ fn byte_fused_inverse_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(low_lane, new_low);
         _mm256_storeu_si256(high_lane, new_high);
     }
-    scalar::fused_inverse::<F>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        byte_radix2_tail_ssse3::<true>(low_tail, high_tail, table);
+    }
 }
 
 /// Out-of-place fused forward butterfly over 32-byte AVX2 lanes, one-byte.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_forward_into_avx2<F: BinaryField + FieldBuffer>(
+fn byte_fused_forward_into_avx2(
     _token: archmage::X64V3Token,
     dst_low: &mut [u8],
     dst_high: &mut [u8],
     src_low: &[u8],
     src_high: &[u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<32>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<32>();
@@ -418,20 +885,21 @@ fn byte_fused_forward_into_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(dl, new_low);
         _mm256_storeu_si256(dh, new_high);
     }
-    scalar::fused_forward_into::<F>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        byte_radix2_into_tail_ssse3::<false>(dl_tail, dh_tail, sl_tail, sh_tail, table);
+    }
 }
 
 /// Out-of-place fused inverse butterfly over 32-byte AVX2 lanes, one-byte.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_inverse_into_avx2<F: BinaryField + FieldBuffer>(
+fn byte_fused_inverse_into_avx2(
     _token: archmage::X64V3Token,
     dst_low: &mut [u8],
     dst_high: &mut [u8],
     src_low: &[u8],
     src_high: &[u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<32>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<32>();
@@ -450,20 +918,21 @@ fn byte_fused_inverse_into_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(dl, new_low);
         _mm256_storeu_si256(dh, new_high);
     }
-    scalar::fused_inverse_into::<F>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        byte_radix2_into_tail_ssse3::<true>(dl_tail, dh_tail, sl_tail, sh_tail, table);
+    }
 }
 
 /// Radix-4 forward step over 32-byte AVX2 lanes, one-byte coefficients.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_radix4_forward_avx2<F: BinaryField + FieldBuffer>(
+fn byte_radix4_forward_avx2(
     _token: archmage::X64V3Token,
     q0: &mut [u8],
     q1: &mut [u8],
     q2: &mut [u8],
     q3: &mut [u8],
     tables: [&ScaleTable; 3],
-    coefficients: [Elem<F>; 3],
 ) {
     let [top, lo, hi] = tables;
     let (l0, t0) = q0.as_chunks_mut::<32>();
@@ -485,24 +954,21 @@ fn byte_radix4_forward_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(c, vc);
         _mm256_storeu_si256(d, vd);
     }
-    let [c_top, c_lo, c_hi] = coefficients;
-    scalar::fused_forward::<F>(t0, t2, c_top);
-    scalar::fused_forward::<F>(t1, t3, c_top);
-    scalar::fused_forward::<F>(t0, t1, c_lo);
-    scalar::fused_forward::<F>(t2, t3, c_hi);
+    if !t0.is_empty() {
+        byte_radix4_tail_ssse3::<false>(t0, t1, t2, t3, top, lo, hi);
+    }
 }
 
 /// Radix-4 inverse step over 32-byte AVX2 lanes, one-byte coefficients.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_radix4_inverse_avx2<F: BinaryField + FieldBuffer>(
+fn byte_radix4_inverse_avx2(
     _token: archmage::X64V3Token,
     q0: &mut [u8],
     q1: &mut [u8],
     q2: &mut [u8],
     q3: &mut [u8],
     tables: [&ScaleTable; 3],
-    coefficients: [Elem<F>; 3],
 ) {
     let [top, lo, hi] = tables;
     let (l0, t0) = q0.as_chunks_mut::<32>();
@@ -524,22 +990,19 @@ fn byte_radix4_inverse_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(c, vc);
         _mm256_storeu_si256(d, vd);
     }
-    let [c_top, c_lo, c_hi] = coefficients;
-    scalar::fused_inverse::<F>(t0, t1, c_lo);
-    scalar::fused_inverse::<F>(t2, t3, c_hi);
-    scalar::fused_inverse::<F>(t0, t2, c_top);
-    scalar::fused_inverse::<F>(t1, t3, c_top);
+    if !t0.is_empty() {
+        byte_radix4_tail_ssse3::<true>(t0, t1, t2, t3, top, lo, hi);
+    }
 }
 
 /// Out-of-place radix-4 forward step over 32-byte AVX2 lanes, one-byte.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_radix4_forward_into_avx2<F: BinaryField + FieldBuffer>(
+fn byte_radix4_forward_into_avx2(
     _token: archmage::X64V3Token,
     dst: [&mut [u8]; 4],
     src: [&[u8]; 4],
     tables: [&ScaleTable; 3],
-    coefficients: [Elem<F>; 3],
 ) {
     let [top, lo, hi] = tables;
     let [d0, d1, d2, d3] = dst;
@@ -575,18 +1038,25 @@ fn byte_radix4_forward_into_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(dc, vc);
         _mm256_storeu_si256(dd, vd);
     }
-    scalar::radix4_forward_into::<F>([dt0, dt1, dt2, dt3], [st0, st1, st2, st3], coefficients);
+    if !dt0.is_empty() {
+        byte_radix4_into_tail_ssse3::<false>(
+            [dt0, dt1, dt2, dt3],
+            [st0, st1, st2, st3],
+            top,
+            lo,
+            hi,
+        );
+    }
 }
 
 /// Out-of-place radix-4 inverse step over 32-byte AVX2 lanes, one-byte.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_radix4_inverse_into_avx2<F: BinaryField + FieldBuffer>(
+fn byte_radix4_inverse_into_avx2(
     _token: archmage::X64V3Token,
     dst: [&mut [u8]; 4],
     src: [&[u8]; 4],
     tables: [&ScaleTable; 3],
-    coefficients: [Elem<F>; 3],
 ) {
     let [top, lo, hi] = tables;
     let [d0, d1, d2, d3] = dst;
@@ -622,68 +1092,77 @@ fn byte_radix4_inverse_into_avx2<F: BinaryField + FieldBuffer>(
         _mm256_storeu_si256(dc, vc);
         _mm256_storeu_si256(dd, vd);
     }
-    scalar::radix4_inverse_into::<F>([dt0, dt1, dt2, dt3], [st0, st1, st2, st3], coefficients);
+    if !dt0.is_empty() {
+        byte_radix4_into_tail_ssse3::<true>(
+            [dt0, dt1, dt2, dt3],
+            [st0, st1, st2, st3],
+            top,
+            lo,
+            hi,
+        );
+    }
 }
 
 /// Fused forward butterfly over 16-byte SSSE3 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_forward_ssse3<F: BinaryField + FieldBuffer>(
+fn byte_fused_forward_ssse3(
     _token: archmage::X64V2Token,
     low: &mut [u8],
     high: &mut [u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<16>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<16>();
     for (low_lane, high_lane) in low_lanes.iter_mut().zip(high_lanes) {
-        let l = _mm_loadu_si128(&*low_lane);
-        let h = _mm_loadu_si128(&*high_lane);
-        let scaled = multiply_ssse3(h, table);
-        let new_low = _mm_xor_si128(l, scaled);
-        let new_high = _mm_xor_si128(h, new_low);
+        let (new_low, new_high) = byte_radix2_128_step::<false>(
+            _mm_loadu_si128(&*low_lane),
+            _mm_loadu_si128(&*high_lane),
+            table,
+        );
         _mm_storeu_si128(low_lane, new_low);
         _mm_storeu_si128(high_lane, new_high);
     }
-    scalar::fused_forward::<F>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        byte_radix2_tail_lt16_ssse3::<false>(low_tail, high_tail, table);
+    }
 }
 
 /// Fused inverse butterfly over 16-byte SSSE3 lanes, one-byte coefficients.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_inverse_ssse3<F: BinaryField + FieldBuffer>(
+fn byte_fused_inverse_ssse3(
     _token: archmage::X64V2Token,
     low: &mut [u8],
     high: &mut [u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<16>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<16>();
     for (low_lane, high_lane) in low_lanes.iter_mut().zip(high_lanes) {
-        let l = _mm_loadu_si128(&*low_lane);
-        let h = _mm_loadu_si128(&*high_lane);
-        let new_high = _mm_xor_si128(h, l);
-        let scaled = multiply_ssse3(new_high, table);
-        let new_low = _mm_xor_si128(l, scaled);
+        let (new_low, new_high) = byte_radix2_128_step::<true>(
+            _mm_loadu_si128(&*low_lane),
+            _mm_loadu_si128(&*high_lane),
+            table,
+        );
         _mm_storeu_si128(low_lane, new_low);
         _mm_storeu_si128(high_lane, new_high);
     }
-    scalar::fused_inverse::<F>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        byte_radix2_tail_lt16_ssse3::<true>(low_tail, high_tail, table);
+    }
 }
 
 /// Out-of-place fused forward butterfly over 16-byte SSSE3 lanes, one-byte.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_forward_into_ssse3<F: BinaryField + FieldBuffer>(
+fn byte_fused_forward_into_ssse3(
     _token: archmage::X64V2Token,
     dst_low: &mut [u8],
     dst_high: &mut [u8],
     src_low: &[u8],
     src_high: &[u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<16>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<16>();
@@ -695,27 +1174,26 @@ fn byte_fused_forward_into_ssse3<F: BinaryField + FieldBuffer>(
         .zip(sl_lanes)
         .zip(sh_lanes)
     {
-        let l = _mm_loadu_si128(sl);
-        let h = _mm_loadu_si128(sh);
-        let new_low = _mm_xor_si128(l, multiply_ssse3(h, table));
-        let new_high = _mm_xor_si128(h, new_low);
+        let (new_low, new_high) =
+            byte_radix2_128_step::<false>(_mm_loadu_si128(sl), _mm_loadu_si128(sh), table);
         _mm_storeu_si128(dl, new_low);
         _mm_storeu_si128(dh, new_high);
     }
-    scalar::fused_forward_into::<F>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        byte_radix2_into_tail_lt16_ssse3::<false>(dl_tail, dh_tail, sl_tail, sh_tail, table);
+    }
 }
 
 /// Out-of-place fused inverse butterfly over 16-byte SSSE3 lanes, one-byte.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-fn byte_fused_inverse_into_ssse3<F: BinaryField + FieldBuffer>(
+fn byte_fused_inverse_into_ssse3(
     _token: archmage::X64V2Token,
     dst_low: &mut [u8],
     dst_high: &mut [u8],
     src_low: &[u8],
     src_high: &[u8],
     table: &ScaleTable,
-    coefficient: Elem<F>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<16>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<16>();
@@ -727,14 +1205,14 @@ fn byte_fused_inverse_into_ssse3<F: BinaryField + FieldBuffer>(
         .zip(sl_lanes)
         .zip(sh_lanes)
     {
-        let l = _mm_loadu_si128(sl);
-        let h = _mm_loadu_si128(sh);
-        let new_high = _mm_xor_si128(h, l);
-        let new_low = _mm_xor_si128(l, multiply_ssse3(new_high, table));
+        let (new_low, new_high) =
+            byte_radix2_128_step::<true>(_mm_loadu_si128(sl), _mm_loadu_si128(sh), table);
         _mm_storeu_si128(dl, new_low);
         _mm_storeu_si128(dh, new_high);
     }
-    scalar::fused_inverse_into::<F>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        byte_radix2_into_tail_lt16_ssse3::<true>(dl_tail, dh_tail, sl_tail, sh_tail, table);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -749,7 +1227,6 @@ fn rijndael16_fused_forward_avx2(
     low: &mut [u8],
     high: &mut [u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
@@ -762,7 +1239,9 @@ fn rijndael16_fused_forward_avx2(
         _mm256_storeu_si256(low_lane, new_low);
         _mm256_storeu_si256(high_lane, new_high);
     }
-    scalar::fused_forward::<Gf16>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        rijndael16_radix2_tail_ssse3::<false>(low_tail, high_tail, tables);
+    }
 }
 
 /// Fused inverse butterfly over 32-byte AVX2 lanes, `Rijndael16` coefficients.
@@ -773,7 +1252,6 @@ fn rijndael16_fused_inverse_avx2(
     low: &mut [u8],
     high: &mut [u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
@@ -786,11 +1264,13 @@ fn rijndael16_fused_inverse_avx2(
         _mm256_storeu_si256(low_lane, new_low);
         _mm256_storeu_si256(high_lane, new_high);
     }
-    scalar::fused_inverse::<Gf16>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        rijndael16_radix2_tail_ssse3::<true>(low_tail, high_tail, tables);
+    }
 }
 
 /// Out-of-place fused forward butterfly over 32-byte AVX2 lanes, `Rijndael16`.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_forward_into_avx2(
     _token: archmage::X64V3Token,
@@ -799,7 +1279,6 @@ fn rijndael16_fused_forward_into_avx2(
     src_low: &[u8],
     src_high: &[u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<32>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<32>();
@@ -818,11 +1297,13 @@ fn rijndael16_fused_forward_into_avx2(
         _mm256_storeu_si256(dl, new_low);
         _mm256_storeu_si256(dh, new_high);
     }
-    scalar::fused_forward_into::<Gf16>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        rijndael16_radix2_into_tail_ssse3::<false>(dl_tail, dh_tail, sl_tail, sh_tail, tables);
+    }
 }
 
 /// Out-of-place fused inverse butterfly over 32-byte AVX2 lanes, `Rijndael16`.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_inverse_into_avx2(
     _token: archmage::X64V3Token,
@@ -831,7 +1312,6 @@ fn rijndael16_fused_inverse_into_avx2(
     src_low: &[u8],
     src_high: &[u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<32>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<32>();
@@ -850,7 +1330,9 @@ fn rijndael16_fused_inverse_into_avx2(
         _mm256_storeu_si256(dl, new_low);
         _mm256_storeu_si256(dh, new_high);
     }
-    scalar::fused_inverse_into::<Gf16>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        rijndael16_radix2_into_tail_ssse3::<true>(dl_tail, dh_tail, sl_tail, sh_tail, tables);
+    }
 }
 
 /// Fused forward butterfly over 16-byte SSSE3 lanes, `Rijndael16` coefficients.
@@ -861,20 +1343,21 @@ fn rijndael16_fused_forward_ssse3(
     low: &mut [u8],
     high: &mut [u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<16>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<16>();
     for (low_lane, high_lane) in low_lanes.iter_mut().zip(high_lanes) {
-        let l = _mm_loadu_si128(&*low_lane);
-        let h = _mm_loadu_si128(&*high_lane);
-        let scaled = scaled_vector_ssse3(h, tables);
-        let new_low = _mm_xor_si128(l, scaled);
-        let new_high = _mm_xor_si128(h, new_low);
+        let (new_low, new_high) = rijndael16_radix2_128_step::<false>(
+            _mm_loadu_si128(&*low_lane),
+            _mm_loadu_si128(&*high_lane),
+            tables,
+        );
         _mm_storeu_si128(low_lane, new_low);
         _mm_storeu_si128(high_lane, new_high);
     }
-    scalar::fused_forward::<Gf16>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        rijndael16_radix2_tail_lt16_ssse3::<false>(low_tail, high_tail, tables);
+    }
 }
 
 /// Fused inverse butterfly over 16-byte SSSE3 lanes, `Rijndael16` coefficients.
@@ -885,24 +1368,25 @@ fn rijndael16_fused_inverse_ssse3(
     low: &mut [u8],
     high: &mut [u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (low_lanes, low_tail) = low.as_chunks_mut::<16>();
     let (high_lanes, high_tail) = high.as_chunks_mut::<16>();
     for (low_lane, high_lane) in low_lanes.iter_mut().zip(high_lanes) {
-        let l = _mm_loadu_si128(&*low_lane);
-        let h = _mm_loadu_si128(&*high_lane);
-        let new_high = _mm_xor_si128(h, l);
-        let scaled = scaled_vector_ssse3(new_high, tables);
-        let new_low = _mm_xor_si128(l, scaled);
+        let (new_low, new_high) = rijndael16_radix2_128_step::<true>(
+            _mm_loadu_si128(&*low_lane),
+            _mm_loadu_si128(&*high_lane),
+            tables,
+        );
         _mm_storeu_si128(low_lane, new_low);
         _mm_storeu_si128(high_lane, new_high);
     }
-    scalar::fused_inverse::<Gf16>(low_tail, high_tail, coefficient);
+    if !low_tail.is_empty() {
+        rijndael16_radix2_tail_lt16_ssse3::<true>(low_tail, high_tail, tables);
+    }
 }
 
 /// Out-of-place fused forward butterfly over 16-byte SSSE3 lanes, `Rijndael16`.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_forward_into_ssse3(
     _token: archmage::X64V2Token,
@@ -911,7 +1395,6 @@ fn rijndael16_fused_forward_into_ssse3(
     src_low: &[u8],
     src_high: &[u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<16>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<16>();
@@ -923,18 +1406,18 @@ fn rijndael16_fused_forward_into_ssse3(
         .zip(sl_lanes)
         .zip(sh_lanes)
     {
-        let l = _mm_loadu_si128(sl);
-        let h = _mm_loadu_si128(sh);
-        let new_low = _mm_xor_si128(l, scaled_vector_ssse3(h, tables));
-        let new_high = _mm_xor_si128(h, new_low);
+        let (new_low, new_high) =
+            rijndael16_radix2_128_step::<false>(_mm_loadu_si128(sl), _mm_loadu_si128(sh), tables);
         _mm_storeu_si128(dl, new_low);
         _mm_storeu_si128(dh, new_high);
     }
-    scalar::fused_forward_into::<Gf16>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        rijndael16_radix2_into_tail_lt16_ssse3::<false>(dl_tail, dh_tail, sl_tail, sh_tail, tables);
+    }
 }
 
 /// Out-of-place fused inverse butterfly over 16-byte SSSE3 lanes, `Rijndael16`.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 fn rijndael16_fused_inverse_into_ssse3(
     _token: archmage::X64V2Token,
@@ -943,7 +1426,6 @@ fn rijndael16_fused_inverse_into_ssse3(
     src_low: &[u8],
     src_high: &[u8],
     tables: &[ScaleTable; 4],
-    coefficient: Elem<Gf16>,
 ) {
     let (dl_lanes, dl_tail) = dst_low.as_chunks_mut::<16>();
     let (dh_lanes, dh_tail) = dst_high.as_chunks_mut::<16>();
@@ -955,14 +1437,14 @@ fn rijndael16_fused_inverse_into_ssse3(
         .zip(sl_lanes)
         .zip(sh_lanes)
     {
-        let l = _mm_loadu_si128(sl);
-        let h = _mm_loadu_si128(sh);
-        let new_high = _mm_xor_si128(h, l);
-        let new_low = _mm_xor_si128(l, scaled_vector_ssse3(new_high, tables));
+        let (new_low, new_high) =
+            rijndael16_radix2_128_step::<true>(_mm_loadu_si128(sl), _mm_loadu_si128(sh), tables);
         _mm_storeu_si128(dl, new_low);
         _mm_storeu_si128(dh, new_high);
     }
-    scalar::fused_inverse_into::<Gf16>(dl_tail, dh_tail, sl_tail, sh_tail, coefficient);
+    if !dl_tail.is_empty() {
+        rijndael16_radix2_into_tail_lt16_ssse3::<true>(dl_tail, dh_tail, sl_tail, sh_tail, tables);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -979,26 +1461,24 @@ pub(super) fn fused_gfni_prepared<F: BinaryField + FieldBuffer, const INVERSE: b
 ) {
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
-            let coeff = aes8_elem(coefficient);
             if INVERSE {
-                gfni::gf8_aes_fused_inverse_gfni(token, low, high, raws[node], coeff);
+                gfni::gf8_aes_fused_inverse_gfni(token, low, high, raws[node]);
             } else {
-                gfni::gf8_aes_fused_forward_gfni(token, low, high, raws[node], coeff);
+                gfni::gf8_aes_fused_forward_gfni(token, low, high, raws[node]);
             }
         }
         PreparedX86Factors::ByteAffine(maps) => {
             if INVERSE {
-                gfni::byte_fused_inverse_gfni(token, low, high, maps[node], coefficient);
+                gfni::byte_fused_inverse_gfni(token, low, high, maps[node]);
             } else {
-                gfni::byte_fused_forward_gfni(token, low, high, maps[node], coefficient);
+                gfni::byte_fused_forward_gfni(token, low, high, maps[node]);
             }
         }
         PreparedX86Factors::Rijndael16Words(words) => {
-            let coeff = rijndael16_elem(coefficient);
             if INVERSE {
-                gfni::rijndael16_fused_inverse_gfni(token, low, high, words[node], coeff);
+                gfni::rijndael16_fused_inverse_gfni(token, low, high, words[node]);
             } else {
-                gfni::rijndael16_fused_forward_gfni(token, low, high, words[node], coeff);
+                gfni::rijndael16_fused_forward_gfni(token, low, high, words[node]);
             }
         }
         _ => {
@@ -1024,42 +1504,28 @@ pub(super) fn fused_into_gfni_prepared<F: BinaryField + FieldBuffer, const INVER
 ) {
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
-            let coeff = aes8_elem(coefficient);
             if INVERSE {
                 gfni::gf8_aes_fused_inverse_into_gfni(
-                    token, dst_low, dst_high, src_low, src_high, raws[node], coeff,
+                    token, dst_low, dst_high, src_low, src_high, raws[node],
                 );
             } else {
                 gfni::gf8_aes_fused_forward_into_gfni(
-                    token, dst_low, dst_high, src_low, src_high, raws[node], coeff,
+                    token, dst_low, dst_high, src_low, src_high, raws[node],
                 );
             }
         }
         PreparedX86Factors::ByteAffine(maps) => {
             if INVERSE {
                 gfni::byte_fused_inverse_into_gfni(
-                    token,
-                    dst_low,
-                    dst_high,
-                    src_low,
-                    src_high,
-                    maps[node],
-                    coefficient,
+                    token, dst_low, dst_high, src_low, src_high, maps[node],
                 );
             } else {
                 gfni::byte_fused_forward_into_gfni(
-                    token,
-                    dst_low,
-                    dst_high,
-                    src_low,
-                    src_high,
-                    maps[node],
-                    coefficient,
+                    token, dst_low, dst_high, src_low, src_high, maps[node],
                 );
             }
         }
         PreparedX86Factors::Rijndael16Words(words) => {
-            let coeff = rijndael16_elem(coefficient);
             if INVERSE {
                 gfni::rijndael16_fused_inverse_into_gfni(
                     token,
@@ -1068,7 +1534,6 @@ pub(super) fn fused_into_gfni_prepared<F: BinaryField + FieldBuffer, const INVER
                     src_low,
                     src_high,
                     words[node],
-                    coeff,
                 );
             } else {
                 gfni::rijndael16_fused_forward_into_gfni(
@@ -1078,7 +1543,6 @@ pub(super) fn fused_into_gfni_prepared<F: BinaryField + FieldBuffer, const INVER
                     src_low,
                     src_high,
                     words[node],
-                    coeff,
                 );
             }
         }
@@ -1097,36 +1561,34 @@ pub(super) fn radix4_gfni_prepared<F: BinaryField + FieldBuffer, const INVERSE: 
     quarters: [&mut [u8]; 4],
     prepared: &PreparedX86Factors,
     nodes: [usize; 3],
-    coefficients: [Elem<F>; 3],
+    _coefficients: [Elem<F>; 3],
 ) -> bool {
     let [q0, q1, q2, q3] = quarters;
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
             let r = [raws[nodes[0]], raws[nodes[1]], raws[nodes[2]]];
-            let c = coefficients.map(aes8_elem);
             if INVERSE {
-                gfni::gf8_aes_radix4_inverse_gfni(token, q0, q1, q2, q3, r, c);
+                gfni::gf8_aes_radix4_inverse_gfni(token, q0, q1, q2, q3, r);
             } else {
-                gfni::gf8_aes_radix4_forward_gfni(token, q0, q1, q2, q3, r, c);
+                gfni::gf8_aes_radix4_forward_gfni(token, q0, q1, q2, q3, r);
             }
             true
         }
         PreparedX86Factors::ByteAffine(maps) => {
             let m = [maps[nodes[0]], maps[nodes[1]], maps[nodes[2]]];
             if INVERSE {
-                gfni::byte_radix4_inverse_gfni(token, q0, q1, q2, q3, m, coefficients);
+                gfni::byte_radix4_inverse_gfni(token, q0, q1, q2, q3, m);
             } else {
-                gfni::byte_radix4_forward_gfni(token, q0, q1, q2, q3, m, coefficients);
+                gfni::byte_radix4_forward_gfni(token, q0, q1, q2, q3, m);
             }
             true
         }
         PreparedX86Factors::Rijndael16Words(words) => {
             let w = [words[nodes[0]], words[nodes[1]], words[nodes[2]]];
-            let c = coefficients.map(rijndael16_elem);
             if INVERSE {
-                gfni::rijndael16_radix4_inverse_gfni(token, q0, q1, q2, q3, w, c);
+                gfni::rijndael16_radix4_inverse_gfni(token, q0, q1, q2, q3, w);
             } else {
-                gfni::rijndael16_radix4_forward_gfni(token, q0, q1, q2, q3, w, c);
+                gfni::rijndael16_radix4_forward_gfni(token, q0, q1, q2, q3, w);
             }
             true
         }
@@ -1140,35 +1602,33 @@ pub(super) fn radix4_into_gfni_prepared<F: BinaryField + FieldBuffer, const INVE
     src: [&[u8]; 4],
     prepared: &PreparedX86Factors,
     nodes: [usize; 3],
-    coefficients: [Elem<F>; 3],
+    _coefficients: [Elem<F>; 3],
 ) -> bool {
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
             let r = [raws[nodes[0]], raws[nodes[1]], raws[nodes[2]]];
-            let c = coefficients.map(aes8_elem);
             if INVERSE {
-                gfni::gf8_aes_radix4_inverse_into_gfni(token, dst, src, r, c);
+                gfni::gf8_aes_radix4_inverse_into_gfni(token, dst, src, r);
             } else {
-                gfni::gf8_aes_radix4_forward_into_gfni(token, dst, src, r, c);
+                gfni::gf8_aes_radix4_forward_into_gfni(token, dst, src, r);
             }
             true
         }
         PreparedX86Factors::ByteAffine(maps) => {
             let m = [maps[nodes[0]], maps[nodes[1]], maps[nodes[2]]];
             if INVERSE {
-                gfni::byte_radix4_inverse_into_gfni(token, dst, src, m, coefficients);
+                gfni::byte_radix4_inverse_into_gfni(token, dst, src, m);
             } else {
-                gfni::byte_radix4_forward_into_gfni(token, dst, src, m, coefficients);
+                gfni::byte_radix4_forward_into_gfni(token, dst, src, m);
             }
             true
         }
         PreparedX86Factors::Rijndael16Words(words) => {
             let w = [words[nodes[0]], words[nodes[1]], words[nodes[2]]];
-            let c = coefficients.map(rijndael16_elem);
             if INVERSE {
-                gfni::rijndael16_radix4_inverse_into_gfni(token, dst, src, w, c);
+                gfni::rijndael16_radix4_inverse_into_gfni(token, dst, src, w);
             } else {
-                gfni::rijndael16_radix4_forward_into_gfni(token, dst, src, w, c);
+                gfni::rijndael16_radix4_forward_into_gfni(token, dst, src, w);
             }
             true
         }
@@ -1187,17 +1647,16 @@ pub(super) fn fused_avx2_prepared<F: BinaryField + FieldBuffer, const INVERSE: b
     match prepared {
         PreparedX86Factors::ByteTables(tables) => {
             if INVERSE {
-                byte_fused_inverse_avx2(token, low, high, &tables[node], coefficient);
+                byte_fused_inverse_avx2(token, low, high, &tables[node]);
             } else {
-                byte_fused_forward_avx2(token, low, high, &tables[node], coefficient);
+                byte_fused_forward_avx2(token, low, high, &tables[node]);
             }
         }
         PreparedX86Factors::Rijndael16Tables(tables) => {
-            let coeff = rijndael16_elem(coefficient);
             if INVERSE {
-                rijndael16_fused_inverse_avx2(token, low, high, &tables[node], coeff);
+                rijndael16_fused_inverse_avx2(token, low, high, &tables[node]);
             } else {
-                rijndael16_fused_forward_avx2(token, low, high, &tables[node], coeff);
+                rijndael16_fused_forward_avx2(token, low, high, &tables[node]);
             }
         }
         _ => {
@@ -1231,7 +1690,6 @@ pub(super) fn fused_into_avx2_prepared<F: BinaryField + FieldBuffer, const INVER
                     src_low,
                     src_high,
                     &tables[node],
-                    coefficient,
                 );
             } else {
                 byte_fused_forward_into_avx2(
@@ -1241,12 +1699,10 @@ pub(super) fn fused_into_avx2_prepared<F: BinaryField + FieldBuffer, const INVER
                     src_low,
                     src_high,
                     &tables[node],
-                    coefficient,
                 );
             }
         }
         PreparedX86Factors::Rijndael16Tables(tables) => {
-            let coeff = rijndael16_elem(coefficient);
             if INVERSE {
                 rijndael16_fused_inverse_into_avx2(
                     token,
@@ -1255,7 +1711,6 @@ pub(super) fn fused_into_avx2_prepared<F: BinaryField + FieldBuffer, const INVER
                     src_low,
                     src_high,
                     &tables[node],
-                    coeff,
                 );
             } else {
                 rijndael16_fused_forward_into_avx2(
@@ -1265,7 +1720,6 @@ pub(super) fn fused_into_avx2_prepared<F: BinaryField + FieldBuffer, const INVER
                     src_low,
                     src_high,
                     &tables[node],
-                    coeff,
                 );
             }
         }
@@ -1284,16 +1738,16 @@ pub(super) fn radix4_avx2_prepared<F: BinaryField + FieldBuffer, const INVERSE: 
     quarters: [&mut [u8]; 4],
     prepared: &PreparedX86Factors,
     nodes: [usize; 3],
-    coefficients: [Elem<F>; 3],
+    _coefficients: [Elem<F>; 3],
 ) -> bool {
     let [q0, q1, q2, q3] = quarters;
     match prepared {
         PreparedX86Factors::ByteTables(tables) => {
             let t = [&tables[nodes[0]], &tables[nodes[1]], &tables[nodes[2]]];
             if INVERSE {
-                byte_radix4_inverse_avx2(token, q0, q1, q2, q3, t, coefficients);
+                byte_radix4_inverse_avx2(token, q0, q1, q2, q3, t);
             } else {
-                byte_radix4_forward_avx2(token, q0, q1, q2, q3, t, coefficients);
+                byte_radix4_forward_avx2(token, q0, q1, q2, q3, t);
             }
             true
         }
@@ -1309,15 +1763,15 @@ pub(super) fn radix4_into_avx2_prepared<F: BinaryField + FieldBuffer, const INVE
     src: [&[u8]; 4],
     prepared: &PreparedX86Factors,
     nodes: [usize; 3],
-    coefficients: [Elem<F>; 3],
+    _coefficients: [Elem<F>; 3],
 ) -> bool {
     match prepared {
         PreparedX86Factors::ByteTables(tables) => {
             let t = [&tables[nodes[0]], &tables[nodes[1]], &tables[nodes[2]]];
             if INVERSE {
-                byte_radix4_inverse_into_avx2(token, dst, src, t, coefficients);
+                byte_radix4_inverse_into_avx2(token, dst, src, t);
             } else {
-                byte_radix4_forward_into_avx2(token, dst, src, t, coefficients);
+                byte_radix4_forward_into_avx2(token, dst, src, t);
             }
             true
         }
@@ -1336,17 +1790,16 @@ pub(super) fn fused_ssse3_prepared<F: BinaryField + FieldBuffer, const INVERSE: 
     match prepared {
         PreparedX86Factors::ByteTables(tables) => {
             if INVERSE {
-                byte_fused_inverse_ssse3(token, low, high, &tables[node], coefficient);
+                byte_fused_inverse_ssse3(token, low, high, &tables[node]);
             } else {
-                byte_fused_forward_ssse3(token, low, high, &tables[node], coefficient);
+                byte_fused_forward_ssse3(token, low, high, &tables[node]);
             }
         }
         PreparedX86Factors::Rijndael16Tables(tables) => {
-            let coeff = rijndael16_elem(coefficient);
             if INVERSE {
-                rijndael16_fused_inverse_ssse3(token, low, high, &tables[node], coeff);
+                rijndael16_fused_inverse_ssse3(token, low, high, &tables[node]);
             } else {
-                rijndael16_fused_forward_ssse3(token, low, high, &tables[node], coeff);
+                rijndael16_fused_forward_ssse3(token, low, high, &tables[node]);
             }
         }
         _ => {
@@ -1380,7 +1833,6 @@ pub(super) fn fused_into_ssse3_prepared<F: BinaryField + FieldBuffer, const INVE
                     src_low,
                     src_high,
                     &tables[node],
-                    coefficient,
                 );
             } else {
                 byte_fused_forward_into_ssse3(
@@ -1390,12 +1842,10 @@ pub(super) fn fused_into_ssse3_prepared<F: BinaryField + FieldBuffer, const INVE
                     src_low,
                     src_high,
                     &tables[node],
-                    coefficient,
                 );
             }
         }
         PreparedX86Factors::Rijndael16Tables(tables) => {
-            let coeff = rijndael16_elem(coefficient);
             if INVERSE {
                 rijndael16_fused_inverse_into_ssse3(
                     token,
@@ -1404,7 +1854,6 @@ pub(super) fn fused_into_ssse3_prepared<F: BinaryField + FieldBuffer, const INVE
                     src_low,
                     src_high,
                     &tables[node],
-                    coeff,
                 );
             } else {
                 rijndael16_fused_forward_into_ssse3(
@@ -1414,7 +1863,6 @@ pub(super) fn fused_into_ssse3_prepared<F: BinaryField + FieldBuffer, const INVE
                     src_low,
                     src_high,
                     &tables[node],
-                    coeff,
                 );
             }
         }
@@ -1440,25 +1888,13 @@ pub(super) fn fused_forward_gfni<F: BinaryField + FieldBuffer>(
     coefficient: Elem<F>,
 ) {
     if is_aes8::<F>() {
-        gfni::gf8_aes_fused_forward_gfni(
-            token,
-            low,
-            high,
-            aes8_raw(coefficient),
-            aes8_elem(coefficient),
-        );
+        gfni::gf8_aes_fused_forward_gfni(token, low, high, aes8_raw(coefficient));
     } else if is_byte_field::<F>() {
-        gfni::byte_fused_forward_gfni(
-            token,
-            low,
-            high,
-            affine_map_byte::<F>(coefficient),
-            coefficient,
-        );
+        gfni::byte_fused_forward_gfni(token, low, high, affine_map_byte::<F>(coefficient));
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let words = factor_words(c0, c1, rijndael16_delta());
-        gfni::rijndael16_fused_forward_gfni(token, low, high, words, rijndael16_elem(coefficient));
+        gfni::rijndael16_fused_forward_gfni(token, low, high, words);
     } else {
         scalar::fused_forward::<F>(low, high, coefficient);
     }
@@ -1472,25 +1908,13 @@ pub(super) fn fused_inverse_gfni<F: BinaryField + FieldBuffer>(
     coefficient: Elem<F>,
 ) {
     if is_aes8::<F>() {
-        gfni::gf8_aes_fused_inverse_gfni(
-            token,
-            low,
-            high,
-            aes8_raw(coefficient),
-            aes8_elem(coefficient),
-        );
+        gfni::gf8_aes_fused_inverse_gfni(token, low, high, aes8_raw(coefficient));
     } else if is_byte_field::<F>() {
-        gfni::byte_fused_inverse_gfni(
-            token,
-            low,
-            high,
-            affine_map_byte::<F>(coefficient),
-            coefficient,
-        );
+        gfni::byte_fused_inverse_gfni(token, low, high, affine_map_byte::<F>(coefficient));
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let words = factor_words(c0, c1, rijndael16_delta());
-        gfni::rijndael16_fused_inverse_gfni(token, low, high, words, rijndael16_elem(coefficient));
+        gfni::rijndael16_fused_inverse_gfni(token, low, high, words);
     } else {
         scalar::fused_inverse::<F>(low, high, coefficient);
     }
@@ -1505,11 +1929,11 @@ pub(super) fn fused_forward_avx2<F: BinaryField + FieldBuffer>(
 ) {
     if is_byte_field::<F>() {
         let table = scale_table_byte::<F>(coefficient);
-        byte_fused_forward_avx2(token, low, high, &table, coefficient);
+        byte_fused_forward_avx2(token, low, high, &table);
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let tables = factor_tables(c0, c1, rijndael16_delta());
-        rijndael16_fused_forward_avx2(token, low, high, &tables, rijndael16_elem(coefficient));
+        rijndael16_fused_forward_avx2(token, low, high, &tables);
     } else {
         scalar::fused_forward::<F>(low, high, coefficient);
     }
@@ -1524,11 +1948,11 @@ pub(super) fn fused_inverse_avx2<F: BinaryField + FieldBuffer>(
 ) {
     if is_byte_field::<F>() {
         let table = scale_table_byte::<F>(coefficient);
-        byte_fused_inverse_avx2(token, low, high, &table, coefficient);
+        byte_fused_inverse_avx2(token, low, high, &table);
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let tables = factor_tables(c0, c1, rijndael16_delta());
-        rijndael16_fused_inverse_avx2(token, low, high, &tables, rijndael16_elem(coefficient));
+        rijndael16_fused_inverse_avx2(token, low, high, &tables);
     } else {
         scalar::fused_inverse::<F>(low, high, coefficient);
     }
@@ -1543,11 +1967,11 @@ pub(super) fn fused_forward_ssse3<F: BinaryField + FieldBuffer>(
 ) {
     if is_byte_field::<F>() {
         let table = scale_table_byte::<F>(coefficient);
-        byte_fused_forward_ssse3(token, low, high, &table, coefficient);
+        byte_fused_forward_ssse3(token, low, high, &table);
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let tables = factor_tables(c0, c1, rijndael16_delta());
-        rijndael16_fused_forward_ssse3(token, low, high, &tables, rijndael16_elem(coefficient));
+        rijndael16_fused_forward_ssse3(token, low, high, &tables);
     } else {
         scalar::fused_forward::<F>(low, high, coefficient);
     }
@@ -1562,11 +1986,11 @@ pub(super) fn fused_inverse_ssse3<F: BinaryField + FieldBuffer>(
 ) {
     if is_byte_field::<F>() {
         let table = scale_table_byte::<F>(coefficient);
-        byte_fused_inverse_ssse3(token, low, high, &table, coefficient);
+        byte_fused_inverse_ssse3(token, low, high, &table);
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let tables = factor_tables(c0, c1, rijndael16_delta());
-        rijndael16_fused_inverse_ssse3(token, low, high, &tables, rijndael16_elem(coefficient));
+        rijndael16_fused_inverse_ssse3(token, low, high, &tables);
     } else {
         scalar::fused_inverse::<F>(low, high, coefficient);
     }
@@ -1590,26 +2014,24 @@ pub(super) fn fused_avx512_prepared<F: BinaryField + FieldBuffer>(
 ) {
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
-            let coeff = aes8_elem(coefficient);
             if inverse {
-                avx512::gf8_aes_fused_inverse_avx512(token, low, high, raws[node], coeff);
+                avx512::gf8_aes_fused_inverse_avx512(token, low, high, raws[node]);
             } else {
-                avx512::gf8_aes_fused_forward_avx512(token, low, high, raws[node], coeff);
+                avx512::gf8_aes_fused_forward_avx512(token, low, high, raws[node]);
             }
         }
         PreparedX86Factors::ByteAffine(maps) => {
             if inverse {
-                avx512::byte_fused_inverse_avx512(token, low, high, maps[node], coefficient);
+                avx512::byte_fused_inverse_avx512(token, low, high, maps[node]);
             } else {
-                avx512::byte_fused_forward_avx512(token, low, high, maps[node], coefficient);
+                avx512::byte_fused_forward_avx512(token, low, high, maps[node]);
             }
         }
         PreparedX86Factors::Rijndael16Words(words) => {
-            let coeff = rijndael16_elem(coefficient);
             if inverse {
-                avx512::rijndael16_fused_inverse_avx512(token, low, high, words[node], coeff);
+                avx512::rijndael16_fused_inverse_avx512(token, low, high, words[node]);
             } else {
-                avx512::rijndael16_fused_forward_avx512(token, low, high, words[node], coeff);
+                avx512::rijndael16_fused_forward_avx512(token, low, high, words[node]);
             }
         }
         _ => {
@@ -1638,42 +2060,28 @@ pub(super) fn fused_into_avx512_prepared<F: BinaryField + FieldBuffer>(
 ) {
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
-            let coeff = aes8_elem(coefficient);
             if inverse {
                 avx512::gf8_aes_fused_inverse_into_avx512(
-                    token, dst_low, dst_high, src_low, src_high, raws[node], coeff,
+                    token, dst_low, dst_high, src_low, src_high, raws[node],
                 );
             } else {
                 avx512::gf8_aes_fused_forward_into_avx512(
-                    token, dst_low, dst_high, src_low, src_high, raws[node], coeff,
+                    token, dst_low, dst_high, src_low, src_high, raws[node],
                 );
             }
         }
         PreparedX86Factors::ByteAffine(maps) => {
             if inverse {
                 avx512::byte_fused_inverse_into_avx512(
-                    token,
-                    dst_low,
-                    dst_high,
-                    src_low,
-                    src_high,
-                    maps[node],
-                    coefficient,
+                    token, dst_low, dst_high, src_low, src_high, maps[node],
                 );
             } else {
                 avx512::byte_fused_forward_into_avx512(
-                    token,
-                    dst_low,
-                    dst_high,
-                    src_low,
-                    src_high,
-                    maps[node],
-                    coefficient,
+                    token, dst_low, dst_high, src_low, src_high, maps[node],
                 );
             }
         }
         PreparedX86Factors::Rijndael16Words(words) => {
-            let coeff = rijndael16_elem(coefficient);
             if inverse {
                 avx512::rijndael16_fused_inverse_into_avx512(
                     token,
@@ -1682,7 +2090,6 @@ pub(super) fn fused_into_avx512_prepared<F: BinaryField + FieldBuffer>(
                     src_low,
                     src_high,
                     words[node],
-                    coeff,
                 );
             } else {
                 avx512::rijndael16_fused_forward_into_avx512(
@@ -1692,7 +2099,6 @@ pub(super) fn fused_into_avx512_prepared<F: BinaryField + FieldBuffer>(
                     src_low,
                     src_high,
                     words[node],
-                    coeff,
                 );
             }
         }
@@ -1713,37 +2119,35 @@ pub(super) fn radix4_avx512_prepared<F: BinaryField + FieldBuffer>(
     quarters: [&mut [u8]; 4],
     prepared: &PreparedX86Factors,
     nodes: [usize; 3],
-    coefficients: [Elem<F>; 3],
+    _coefficients: [Elem<F>; 3],
     inverse: bool,
 ) -> bool {
     let [q0, q1, q2, q3] = quarters;
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
             let r = [raws[nodes[0]], raws[nodes[1]], raws[nodes[2]]];
-            let c = coefficients.map(aes8_elem);
             if inverse {
-                avx512::gf8_aes_radix4_inverse_avx512(token, q0, q1, q2, q3, r, c);
+                avx512::gf8_aes_radix4_inverse_avx512(token, q0, q1, q2, q3, r);
             } else {
-                avx512::gf8_aes_radix4_forward_avx512(token, q0, q1, q2, q3, r, c);
+                avx512::gf8_aes_radix4_forward_avx512(token, q0, q1, q2, q3, r);
             }
             true
         }
         PreparedX86Factors::ByteAffine(maps) => {
             let m = [maps[nodes[0]], maps[nodes[1]], maps[nodes[2]]];
             if inverse {
-                avx512::byte_radix4_inverse_avx512(token, q0, q1, q2, q3, m, coefficients);
+                avx512::byte_radix4_inverse_avx512(token, q0, q1, q2, q3, m);
             } else {
-                avx512::byte_radix4_forward_avx512(token, q0, q1, q2, q3, m, coefficients);
+                avx512::byte_radix4_forward_avx512(token, q0, q1, q2, q3, m);
             }
             true
         }
         PreparedX86Factors::Rijndael16Words(words) => {
             let w = [words[nodes[0]], words[nodes[1]], words[nodes[2]]];
-            let c = coefficients.map(rijndael16_elem);
             if inverse {
-                avx512::rijndael16_radix4_inverse_avx512(token, q0, q1, q2, q3, w, c);
+                avx512::rijndael16_radix4_inverse_avx512(token, q0, q1, q2, q3, w);
             } else {
-                avx512::rijndael16_radix4_forward_avx512(token, q0, q1, q2, q3, w, c);
+                avx512::rijndael16_radix4_forward_avx512(token, q0, q1, q2, q3, w);
             }
             true
         }
@@ -1759,36 +2163,34 @@ pub(super) fn radix4_into_avx512_prepared<F: BinaryField + FieldBuffer>(
     src: [&[u8]; 4],
     prepared: &PreparedX86Factors,
     nodes: [usize; 3],
-    coefficients: [Elem<F>; 3],
+    _coefficients: [Elem<F>; 3],
     inverse: bool,
 ) -> bool {
     match prepared {
         PreparedX86Factors::Gf8Aes(raws) => {
             let r = [raws[nodes[0]], raws[nodes[1]], raws[nodes[2]]];
-            let c = coefficients.map(aes8_elem);
             if inverse {
-                avx512::gf8_aes_radix4_inverse_into_avx512(token, dst, src, r, c);
+                avx512::gf8_aes_radix4_inverse_into_avx512(token, dst, src, r);
             } else {
-                avx512::gf8_aes_radix4_forward_into_avx512(token, dst, src, r, c);
+                avx512::gf8_aes_radix4_forward_into_avx512(token, dst, src, r);
             }
             true
         }
         PreparedX86Factors::ByteAffine(maps) => {
             let m = [maps[nodes[0]], maps[nodes[1]], maps[nodes[2]]];
             if inverse {
-                avx512::byte_radix4_inverse_into_avx512(token, dst, src, m, coefficients);
+                avx512::byte_radix4_inverse_into_avx512(token, dst, src, m);
             } else {
-                avx512::byte_radix4_forward_into_avx512(token, dst, src, m, coefficients);
+                avx512::byte_radix4_forward_into_avx512(token, dst, src, m);
             }
             true
         }
         PreparedX86Factors::Rijndael16Words(words) => {
             let w = [words[nodes[0]], words[nodes[1]], words[nodes[2]]];
-            let c = coefficients.map(rijndael16_elem);
             if inverse {
-                avx512::rijndael16_radix4_inverse_into_avx512(token, dst, src, w, c);
+                avx512::rijndael16_radix4_inverse_into_avx512(token, dst, src, w);
             } else {
-                avx512::rijndael16_radix4_forward_into_avx512(token, dst, src, w, c);
+                avx512::rijndael16_radix4_forward_into_avx512(token, dst, src, w);
             }
             true
         }
@@ -1805,31 +2207,13 @@ pub(super) fn fused_forward_avx512<F: BinaryField + FieldBuffer>(
     coefficient: Elem<F>,
 ) {
     if is_aes8::<F>() {
-        avx512::gf8_aes_fused_forward_avx512(
-            token,
-            low,
-            high,
-            aes8_raw(coefficient),
-            aes8_elem(coefficient),
-        );
+        avx512::gf8_aes_fused_forward_avx512(token, low, high, aes8_raw(coefficient));
     } else if is_byte_field::<F>() {
-        avx512::byte_fused_forward_avx512(
-            token,
-            low,
-            high,
-            affine_map_byte::<F>(coefficient),
-            coefficient,
-        );
+        avx512::byte_fused_forward_avx512(token, low, high, affine_map_byte::<F>(coefficient));
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let words = factor_words(c0, c1, rijndael16_delta());
-        avx512::rijndael16_fused_forward_avx512(
-            token,
-            low,
-            high,
-            words,
-            rijndael16_elem(coefficient),
-        );
+        avx512::rijndael16_fused_forward_avx512(token, low, high, words);
     } else {
         scalar::fused_forward::<F>(low, high, coefficient);
     }
@@ -1844,31 +2228,13 @@ pub(super) fn fused_inverse_avx512<F: BinaryField + FieldBuffer>(
     coefficient: Elem<F>,
 ) {
     if is_aes8::<F>() {
-        avx512::gf8_aes_fused_inverse_avx512(
-            token,
-            low,
-            high,
-            aes8_raw(coefficient),
-            aes8_elem(coefficient),
-        );
+        avx512::gf8_aes_fused_inverse_avx512(token, low, high, aes8_raw(coefficient));
     } else if is_byte_field::<F>() {
-        avx512::byte_fused_inverse_avx512(
-            token,
-            low,
-            high,
-            affine_map_byte::<F>(coefficient),
-            coefficient,
-        );
+        avx512::byte_fused_inverse_avx512(token, low, high, affine_map_byte::<F>(coefficient));
     } else if is_rijndael16::<F>() {
         let [c0, c1] = rijndael16_components(coefficient);
         let words = factor_words(c0, c1, rijndael16_delta());
-        avx512::rijndael16_fused_inverse_avx512(
-            token,
-            low,
-            high,
-            words,
-            rijndael16_elem(coefficient),
-        );
+        avx512::rijndael16_fused_inverse_avx512(token, low, high, words);
     } else {
         scalar::fused_inverse::<F>(low, high, coefficient);
     }

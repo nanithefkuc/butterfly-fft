@@ -36,6 +36,9 @@ type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 const GF16_POINT_COUNTS: &[usize] = &[32, 128, 512, 2_048, 8_192, 32_768];
 const GF8_POINT_COUNTS: &[usize] = &[32, 64, 128, 256];
 const ROW_LENGTHS: &[usize] = &[64, 1_024, 65_536];
+const PACKET_GF8_POINT_COUNTS: &[usize] = &[64, 256];
+const PACKET_GF16_POINT_COUNTS: &[usize] = &[128, 512, 2_048];
+const PACKET_ROW_LENGTHS: &[usize] = &[1_024, 1_344, 1_400, 1_408];
 const DEFAULT_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -62,12 +65,12 @@ fn max_bytes() -> usize {
         .unwrap_or(DEFAULT_MAX_BYTES)
 }
 
-fn cases(point_counts: &[usize]) -> Vec<Case> {
+fn cases_for(point_counts: &[usize], row_lengths: &[usize]) -> Vec<Case> {
     let max_bytes = max_bytes();
     point_counts
         .iter()
         .flat_map(|&points| {
-            ROW_LENGTHS.iter().filter_map(move |&row_len| {
+            row_lengths.iter().filter_map(move |&row_len| {
                 let bytes = points.checked_mul(row_len)?;
                 (bytes <= max_bytes).then_some(Case {
                     points,
@@ -77,6 +80,10 @@ fn cases(point_counts: &[usize]) -> Vec<Case> {
             })
         })
         .collect()
+}
+
+fn cases(point_counts: &[usize]) -> Vec<Case> {
+    cases_for(point_counts, ROW_LENGTHS)
 }
 
 fn input_bytes(len: usize) -> Vec<u8> {
@@ -597,5 +604,229 @@ fn raw_gf8(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, raw_gf16, raw_gf8);
+fn slice_rows(input: &[u8], row_len: usize) -> Vec<Vec<u8>> {
+    input
+        .chunks_exact(row_len)
+        .map(|row| row.to_vec())
+        .collect()
+}
+
+fn bench_slice_transform<F: fgf::binary::BinaryField + fgf::FieldBuffer, const N: usize>(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    id: &BenchmarkId,
+    case: &Case,
+    plan: &TransformPlan<F>,
+    input: &[u8],
+    inverse: bool,
+) {
+    debug_assert_eq!(case.points, N);
+    group.bench_with_input(id.clone(), case, |b, _case| {
+        b.iter_batched(
+            || slice_rows(input, case.row_len),
+            |mut rows| {
+                let mut iter = rows.iter_mut();
+                let mut refs: [&mut [u8]; N] =
+                    std::array::from_fn(|_| iter.next().expect("row").as_mut_slice());
+                if inverse {
+                    plan.inverse_byte_slices(black_box(&mut refs));
+                } else {
+                    plan.forward_byte_slices(black_box(&mut refs));
+                }
+                black_box(rows);
+            },
+            BatchSize::LargeInput,
+        );
+    });
+}
+
+fn raw_packet_tails_field<F: fgf::binary::BinaryField + fgf::FieldBuffer>(
+    c: &mut Criterion,
+    field_tag: &str,
+    point_counts: &[usize],
+    basis_elements: &[fgf::Elem<F>],
+    leopard_name: Option<&str>,
+) {
+    let backend_name = butterfly_fft_backend().name();
+    let contig_name = format!("butterfly-fft-cantor-{backend_name}");
+    let slice_name = format!("butterfly-fft-cantor-{backend_name}-slices");
+    let fwd_group = format!("packet_tail/{field_tag}/full_forward");
+    let inv_group = format!("packet_tail/{field_tag}/full_inverse");
+
+    for case in cases_for(point_counts, PACKET_ROW_LENGTHS) {
+        let log_points = case.points.ilog2() as usize;
+        let plan = TransformPlan::<F>::with_basis(case.points, &basis_elements[..log_points])
+            .expect("valid butterfly-fft packet-tail Cantor plan");
+        let input = input_bytes(case.bytes);
+
+        let mut rt = input.clone();
+        plan.forward_bytes(&mut rt, case.row_len);
+        plan.inverse_bytes(&mut rt, case.row_len);
+        assert_eq!(rt, input, "butterfly-fft round trip for {}", case.id());
+
+        let mut srt = slice_rows(&input, case.row_len);
+        {
+            let mut refs: Vec<&mut [u8]> = srt.iter_mut().map(Vec::as_mut_slice).collect();
+            plan.forward_byte_slices(&mut refs);
+            plan.inverse_byte_slices(&mut refs);
+        }
+        assert!(
+            srt.iter().flatten().copied().eq(input.iter().copied()),
+            "butterfly-fft slice round trip for {}",
+            case.id()
+        );
+
+        let use_leopard = leopard_name.is_some() && case.row_len.is_multiple_of(64);
+        if use_leopard {
+            let mut leopard_rt = LeopardBuffer::new(input.clone(), case.points);
+            leopard_rt.forward();
+            leopard_rt.inverse();
+            assert_eq!(
+                leopard_rt.as_bytes(),
+                input,
+                "Leopard round trip for {}",
+                case.id()
+            );
+        }
+
+        let case_id = case.id();
+        let slice_id = BenchmarkId::new(&slice_name, &case_id);
+        let mut forward = c.benchmark_group(&fwd_group);
+        configure_group(&mut forward, case.bytes);
+        forward.bench_with_input(
+            BenchmarkId::new(&contig_name, &case_id),
+            &case,
+            |b, case| {
+                b.iter_batched(
+                    || input.clone(),
+                    |mut rows| {
+                        plan.forward_bytes(black_box(&mut rows), case.row_len);
+                        black_box(rows);
+                    },
+                    BatchSize::LargeInput,
+                );
+            },
+        );
+        match case.points {
+            64 => {
+                bench_slice_transform::<F, 64>(&mut forward, &slice_id, &case, &plan, &input, false)
+            }
+            128 => bench_slice_transform::<F, 128>(
+                &mut forward,
+                &slice_id,
+                &case,
+                &plan,
+                &input,
+                false,
+            ),
+            256 => bench_slice_transform::<F, 256>(
+                &mut forward,
+                &slice_id,
+                &case,
+                &plan,
+                &input,
+                false,
+            ),
+            512 => bench_slice_transform::<F, 512>(
+                &mut forward,
+                &slice_id,
+                &case,
+                &plan,
+                &input,
+                false,
+            ),
+            2_048 => bench_slice_transform::<F, 2_048>(
+                &mut forward,
+                &slice_id,
+                &case,
+                &plan,
+                &input,
+                false,
+            ),
+            other => panic!("unexpected packet-tail point count {other}"),
+        }
+        if let (true, Some(name)) = (use_leopard, leopard_name) {
+            forward.bench_with_input(BenchmarkId::new(name, &case_id), &case, |b, _case| {
+                b.iter_batched(
+                    || LeopardBuffer::new(input.clone(), case.points),
+                    |mut rows| {
+                        black_box(&mut rows).forward();
+                        black_box(rows);
+                    },
+                    BatchSize::LargeInput,
+                );
+            });
+        }
+        forward.finish();
+
+        let mut inverse = c.benchmark_group(&inv_group);
+        configure_group(&mut inverse, case.bytes);
+        inverse.bench_with_input(
+            BenchmarkId::new(&contig_name, &case_id),
+            &case,
+            |b, case| {
+                b.iter_batched(
+                    || input.clone(),
+                    |mut rows| {
+                        plan.inverse_bytes(black_box(&mut rows), case.row_len);
+                        black_box(rows);
+                    },
+                    BatchSize::LargeInput,
+                );
+            },
+        );
+        match case.points {
+            64 => {
+                bench_slice_transform::<F, 64>(&mut inverse, &slice_id, &case, &plan, &input, true)
+            }
+            128 => {
+                bench_slice_transform::<F, 128>(&mut inverse, &slice_id, &case, &plan, &input, true)
+            }
+            256 => {
+                bench_slice_transform::<F, 256>(&mut inverse, &slice_id, &case, &plan, &input, true)
+            }
+            512 => {
+                bench_slice_transform::<F, 512>(&mut inverse, &slice_id, &case, &plan, &input, true)
+            }
+            2_048 => bench_slice_transform::<F, 2_048>(
+                &mut inverse,
+                &slice_id,
+                &case,
+                &plan,
+                &input,
+                true,
+            ),
+            other => panic!("unexpected packet-tail point count {other}"),
+        }
+        if let (true, Some(name)) = (use_leopard, leopard_name) {
+            inverse.bench_with_input(BenchmarkId::new(name, &case_id), &case, |b, _case| {
+                b.iter_batched(
+                    || LeopardBuffer::new(input.clone(), case.points),
+                    |mut rows| {
+                        black_box(&mut rows).inverse();
+                        black_box(rows);
+                    },
+                    BatchSize::LargeInput,
+                );
+            });
+        }
+        inverse.finish();
+    }
+}
+
+fn raw_packet_tails(c: &mut Criterion) {
+    let cantor8 = cantor_basis::<Gf8B>().expect("GF8 Cantor basis");
+    raw_packet_tails_field::<Gf8B>(c, "gf8", PACKET_GF8_POINT_COUNTS, cantor8.elements(), None);
+
+    let cantor16 = cantor_basis::<Gf16>().expect("GF16 Cantor basis");
+    let leopard_name = format!("leopard-{}", leopard_backend());
+    raw_packet_tails_field::<Gf16>(
+        c,
+        "gf16",
+        PACKET_GF16_POINT_COUNTS,
+        cantor16.elements(),
+        Some(&leopard_name),
+    );
+}
+
+criterion_group!(benches, raw_gf16, raw_gf8, raw_packet_tails);
 criterion_main!(benches);
